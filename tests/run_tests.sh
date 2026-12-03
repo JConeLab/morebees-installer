@@ -2560,8 +2560,9 @@ echo "84. the workflow: run for new issues only, every action pinned, the issue 
 WF="$HERE/.github/workflows/register-deploy-key.yml"
 check "triggered by issues opened, and by nothing else" \
     eval 'grep -q "^  issues:$" "$WF" && grep -q "^    types: \[opened\]$" "$WF" && test "$(sed -n "/^on:/,/^[a-z]/p" "$WF" | grep -c "^  [a-z_]*:$")" = 1'
+# Quoted, because a plain YAML value cannot hold ": " (CI's actionlint checks the file).
 check "only for a title that starts \"deploy key: \"" \
-    grep -qF "if: startsWith(github.event.issue.title, 'deploy key: ')" "$WF"
+    grep -qF "if: \"startsWith(github.event.issue.title, 'deploy key: ')\"" "$WF"
 check "the workflow's own token may read the code and write issues, nothing more" \
     eval 'test "$(sed -n "/^permissions:/,/^[a-z]/p" "$WF" | grep -c "^  ")" = 2 && grep -q "^  contents: read$" "$WF" && grep -q "^  issues: write$" "$WF"'
 check "the job uses the key-registrar environment" grep -q "^    environment: key-registrar$" "$WF"

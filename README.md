@@ -516,9 +516,10 @@ stand-in `curl` and a stand-in bootstrap. The key registrar's script runs there
 too, against a stand-in `gh api` and a real key from `ssh-keygen`, and its
 workflow file is checked for its trigger, permissions and pinned actions. Every
 shell file must be clean under ShellCheck 0.11.0:
-`shellcheck *.sh scripts/*.sh tests/*.sh .github/scripts/*.sh`.
-`.github/workflows/ci.yml` runs both on every pull request and on every push to
-`main`.
+`shellcheck *.sh scripts/*.sh tests/*.sh .github/scripts/*.sh`, and every
+workflow file under actionlint 1.7.12: `actionlint`.
+`.github/workflows/ci.yml` runs all three on every pull request and on every
+push to `main`.
 
 ### The key registrar
 
