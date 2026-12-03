@@ -145,12 +145,13 @@ case "$1 ${2:-}" in
             echo "stub gh: unexpected arguments: $*" >&2; exit 1
         fi
         # The registrar's answer, at the STUB_REGISTRAR_AFTER-th look (default
-        # the first): approve adds the key and closes the request, refuse closes
-        # it without a key, and with neither it stays open.
+        # the first): STUB_REGISTRAR=approve (the default, as on a working
+        # registrar) adds the key and closes the request, refuse closes it
+        # without a key, and none leaves it open.
         n=$(( $(cat "$STUB_DIR/issue_views" 2>/dev/null || echo 0) + 1 ))
         echo "$n" > "$STUB_DIR/issue_views"
         if [ "$n" -lt "${STUB_REGISTRAR_AFTER:-1}" ]; then echo OPEN; exit 0; fi
-        case "${STUB_REGISTRAR:-none}" in
+        case "${STUB_REGISTRAR:-approve}" in
             approve)
                 if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/alias.git"; fi
                 echo CLOSED ;;
@@ -819,7 +820,8 @@ fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
 check "exit 0" rc_is 0
 check "signed out BEFORE the installer ran" before "gh auth logout" "installer ran"
-check "deploy key registered and verified first" before "gh repo deploy-key" "gh auth logout"
+check "the key registrar added the key, and it verified, first" before "gh issue create" "gh auth logout"
+check "the admin's own sign-in added nothing" no_event "gh repo deploy-key"
 check "gh's credential-helper lines removed from ~/.gitconfig" gh_helpers_gone
 check "sign-out says the token stays valid until revoked" \
     out_has "stays valid on GitHub until you revoke it: https://github.com/settings/applications"
@@ -869,7 +871,7 @@ check "no update promise without ~/rso/current" out_hasnt "Future updates arrive
 check "says why" out_has "There is no release folder at ~/rso/current"
 done_sb
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "key not verified: session kept, no update promise" \
     eval 'out_has "keeping your GitHub session" && out_hasnt "Future updates arrive inside the app."'
 check "key not verified: no sign-out before the installer" no_event "gh auth logout"
@@ -2284,7 +2286,7 @@ check "one key request, in the installer repository" \
     eval 'test "$(grep -c "^gh issue create " "$CUR_SB/events.log")" = 1 && test "$(cat "$CUR_SB/issue_repo")" = JConeLab/morebees-installer'
 check "titled with the host name, without its domain" test "$(cat "$CUR_SB/issue_title")" = "deploy key: lab-pi-07"
 check "the public key is the body, and nothing else" cmp -s "$CUR_SB/issue_body" "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
-check "the request comes after the admin route failed" before "gh repo deploy-key" "gh issue create"
+check "the registrar is asked first, and the person's own sign-in adds nothing" no_event "gh repo deploy-key"
 check "it waited for the answer, looking until the request closed" test "$(cat "$CUR_SB/issue_views")" = 3
 check "then checked the key a second time" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2
 check "says the request is public, and what it shows" out_has "It is public and shows your GitHub name,"
@@ -2300,11 +2302,13 @@ done_sb
 
 echo "65. the registrar does not answer in time: the install goes on, with the session kept"
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=none -- --standalone
 check "exit 0" rc_is 0
 check "says no answer came, and where the request stays open" \
     out_has "the key registrar did not answer within 2 seconds; the request stays open: https://github.com/JConeLab/morebees-installer/issues/42"
 check "looked more than once" eval 'test "$(cat "$CUR_SB/issue_views")" -gt 1'
+check "then tried the person's own sign-in, which a non-admin's cannot do" \
+    eval 'before "gh issue view" "gh repo deploy-key" && out_has "adding the key with your own sign-in instead (that needs admin rights on"'
 check "the key was not checked again" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 1
 check "how to finish once the request is answered" \
     eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"'
@@ -2349,19 +2353,22 @@ check "the request went to that repository" test "$(cat "$CUR_SB/issue_repo")" =
 check "the name holds only letters, digits, ., _ and -" test "$(cat "$CUR_SB/issue_title")" = "deploy key: pi-5--lab-"
 done_sb
 
-echo "70. a gh that revokes on sign-out: the sign-in that added the key (an admin's) is kept"
+echo "70. a gh that revokes on sign-out: an admin's sign-in that added the key, after the registrar gave none, is kept"
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_REGISTRAR=none -- --standalone
 check "exit 0" rc_is 0
+check "the registrar was asked first, then the admin's own sign-in added the key" \
+    eval 'before "gh issue create" "gh repo deploy-key" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in"'
 check "signed out with --no-revoke" event "gh auth logout --hostname github.com --no-revoke"
 check "the token stays valid on GitHub" \
     out_has "stays valid on GitHub until you revoke it: https://github.com/settings/applications"
 check "and revoking it would delete the key: said" \
     out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
-check "no key request" no_event "gh issue create"
 done_sb
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "the registrar off: no request, and the admin's own sign-in adds the key" \
+    eval 'no_event "gh issue create" && event "gh repo deploy-key"'
 check "a gh without --no-revoke: a plain sign-out" \
     eval 'event "gh auth logout --hostname github.com" && no_event "--no-revoke"'
 check "... and the same warning" out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
@@ -2553,8 +2560,9 @@ echo "84. the workflow: run for new issues only, every action pinned, the issue 
 WF="$HERE/.github/workflows/register-deploy-key.yml"
 check "triggered by issues opened, and by nothing else" \
     eval 'grep -q "^  issues:$" "$WF" && grep -q "^    types: \[opened\]$" "$WF" && test "$(sed -n "/^on:/,/^[a-z]/p" "$WF" | grep -c "^  [a-z_]*:$")" = 1'
+# Quoted, because a plain YAML value cannot hold ": " (CI's actionlint checks the file).
 check "only for a title that starts \"deploy key: \"" \
-    grep -qF "if: startsWith(github.event.issue.title, 'deploy key: ')" "$WF"
+    grep -qF "if: \"startsWith(github.event.issue.title, 'deploy key: ')\"" "$WF"
 check "the workflow's own token may read the code and write issues, nothing more" \
     eval 'test "$(sed -n "/^permissions:/,/^[a-z]/p" "$WF" | grep -c "^  ")" = 2 && grep -q "^  contents: read$" "$WF" && grep -q "^  issues: write$" "$WF"'
 check "the job uses the key-registrar environment" grep -q "^    environment: key-registrar$" "$WF"
@@ -2565,6 +2573,8 @@ check "the App's token: the app repository only, with two permissions" \
     eval 'grep -q "^          repositories: MoReBeES$" "$WF" && grep -q "^          permission-administration: write$" "$WF" && grep -q "^          permission-metadata: read$" "$WF" && test "$(grep -c "permission-" "$WF")" = 2'
 check "the request is answered when a step fails, runs out of time or is cancelled" \
     eval 'grep -q "^        if: failure() || cancelled()$" "$WF" && grep -q "^        timeout-minutes: 3$" "$WF" && grep -A 9 "if: failure() || cancelled()" "$WF" | grep -qF "ISSUE_TITLE: \${{ github.event.issue.title }}"'
+check "every path in the repository has code owners, whose review the ruleset requires" \
+    grep -qE '^\* +@[A-Za-z0-9-]+' "$HERE/.github/CODEOWNERS"
 
 # --- 85 to 91: the key registrar: sign-out and the request's edge cases ----------
 
@@ -2596,13 +2606,13 @@ done_sb
 
 echo "87. a kept session gives the sign-out command that keeps the key, with a gh that revokes"
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "exit 0, session kept" eval 'rc_is 0 && out_has "keeping your GitHub session" && no_event "gh auth logout"'
 check "the admin's sign-in added the key: the advice keeps the token" \
     out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com --no-revoke"
 done_sb
 fresh_sandbox
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=none -- --standalone
 check "no key added by the session: a plain sign-out is advised, which this gh revokes" \
     eval 'out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com" && out_has "(this gh also revokes its token on GitHub)" && out_hasnt "--no-revoke"'
 done_sb
@@ -2617,14 +2627,20 @@ check "says nothing was stored, and gives no gh auth logout" \
     eval 'out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer." && out_hasnt "sign it out with" && no_event "gh auth logout"'
 done_sb
 
-echo "89. a key GitHub calls in use: no public request, and the reason"
+echo "89. a key GitHub calls in use: the reason, and where to read what to do"
+IN_USE_ERR="STUB_GH_DEPLOYKEY_ERR=HTTP 422: Validation Failed (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)
+key is already in use"
 fresh_sandbox
-run_bootstrap STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=HTTP 422: Validation Failed (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)
-key is already in use" -- --standalone
-check "exit 0" rc_is 0
-check "no key request" no_event "gh issue create"
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=refuse "$IN_USE_ERR" -- --standalone
+check "the registrar refused, then the admin's own sign-in was told the key is in use: exit 0" \
+    eval 'rc_is 0 && before "gh issue create" "gh repo deploy-key"'
 check "says the key is in use, and where to read what to do" \
-    eval 'out_has "GitHub says this computer'"'"'s key is already in use" && out_has "A key that is in use elsewhere"'
+    eval 'out_has "GitHub says this computer'"'"'s key is already in use" && out_has "see \"A key that is in use"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 "$IN_USE_ERR" -- --standalone
+check "the registrar off: no request, and the same reason" \
+    eval 'rc_is 0 && no_event "gh issue create" && out_has "GitHub says this computer'"'"'s key is already in use"'
 done_sb
 
 echo "90. RSO_KEY_REGISTRAR=false, no or off also turn the request off"

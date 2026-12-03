@@ -6,8 +6,8 @@ name: CI
 #
 # The one-liner runs bootstrap.sh as the operator and hands off to an installer
 # that runs as root, so nothing reaches main without both jobs green: every
-# tracked shell file must parse and be ShellCheck-clean at every severity, and
-# tests/run_tests.sh must pass. The tests stub gh, sudo and the installers and
+# tracked shell file must parse and be ShellCheck-clean at every severity, every
+# workflow file must pass actionlint, and tests/run_tests.sh must pass. The tests stub gh, sudo and the installers and
 # run real git against a stand-in app repository, so they need no network, no
 # root and no secrets.
 #
@@ -53,6 +53,27 @@ jobs:
         run: |
           shellcheck --version
           git ls-files '*.sh' | xargs shellcheck
+
+      # A workflow file GitHub cannot load fails every run of it, and nothing
+      # on the pull request says so. Pinned, and checked against the SHA-256
+      # that the release publishes. actionlint also runs ShellCheck on every
+      # run: block, with the ShellCheck installed above.
+      - name: Install actionlint 1.7.12
+        id: actionlint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" \
+            | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: actionlint every workflow file (gate)
+        if: ${{ !cancelled() && steps.actionlint.outcome == 'success' }}
+        run: |
+          actionlint -version
+          actionlint
 
   tests:
     name: tests/run_tests.sh (gate)
