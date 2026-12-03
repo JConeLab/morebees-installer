@@ -67,6 +67,21 @@ sgit() {
 cat > "$TEMPLATES/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh stand-in. Its session is the file $STUB_DIR/gh_session.
+case " $* " in
+    *" --help "*)
+        # Help is read, not run: logged as gh-help, so it never counts as the
+        # command itself. STUB_GH_REVOKES=1 is a gh from 2.106.0 on, whose
+        # logout revokes the token unless given --no-revoke.
+        echo "gh-help $*" >> "$STUB_DIR/events.log"
+        if [ "$1 ${2:-}" = "auth logout" ]; then
+            echo "Remove authentication for a GitHub account."
+            echo "  -h, --hostname string   The hostname of the GitHub instance to log out of"
+            if [ "${STUB_GH_REVOKES:-0}" = 1 ]; then
+                echo "      --no-revoke         Remove local credentials without revoking the token"
+            fi
+        fi
+        exit 0 ;;
+esac
 echo "gh $*" >> "$STUB_DIR/events.log"
 case "$1 ${2:-}" in
     "auth status") [ -f "$STUB_DIR/gh_session" ] ;;
@@ -93,8 +108,108 @@ case "$1 ${2:-}" in
         [ "${STUB_GH_DEPLOYKEY_RC:-0}" = 0 ] || exit "$STUB_GH_DEPLOYKEY_RC"
         if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/alias.git"; fi
         exit 0 ;;
+    "issue create")
+        # A key request for the registrar: its repository, title and body are
+        # kept, and gh's answer is the new issue's URL.
+        if [ "${STUB_GH_ISSUE_CREATE_RC:-0}" != 0 ]; then
+            echo "stub gh: could not create the issue" >&2; exit "$STUB_GH_ISSUE_CREATE_RC"
+        fi
+        shift 2
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --repo) printf '%s\n' "$2" > "$STUB_DIR/issue_repo"; shift ;;
+                --title) printf '%s\n' "$2" > "$STUB_DIR/issue_title"; shift ;;
+                --body) printf '%s\n' "$2" > "$STUB_DIR/issue_body"; shift ;;
+            esac
+            shift
+        done
+        echo "https://github.com/$(cat "$STUB_DIR/issue_repo")/issues/42"
+        exit 0 ;;
+    "issue view")
+        # The registrar's answer, at the STUB_REGISTRAR_AFTER-th look (default
+        # the first): approve adds the key and closes the request, refuse closes
+        # it without a key, and with neither it stays open.
+        n=$(( $(cat "$STUB_DIR/issue_views" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$STUB_DIR/issue_views"
+        if [ "$n" -lt "${STUB_REGISTRAR_AFTER:-1}" ]; then echo OPEN; exit 0; fi
+        case "${STUB_REGISTRAR:-none}" in
+            approve)
+                if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/alias.git"; fi
+                echo CLOSED ;;
+            refuse) echo CLOSED ;;
+            *) echo OPEN ;;
+        esac
+        exit 0 ;;
     *) exit 0 ;;
 esac
+EOF
+
+cat > "$TEMPLATES/hostname" <<'EOF'
+#!/usr/bin/env bash
+# hostname stand-in: the name a test gives, so no run names the computer it runs on.
+echo "${STUB_HOSTNAME:-testpi}"
+EOF
+
+# gh stand-in for .github/scripts/register_deploy_key.sh: gh api only. Each
+# call is logged to api.log with the token it used (app, issues or other), and
+# each field it sends to api_fields.log; a comment's text also goes to
+# comment.txt. The answers come from STUB_PERMISSION (a permission, or error),
+# the file keys (the app repository's deploy keys, one per line), STUB_POST
+# (ok, inuse, race: in use because just added, or error), STUB_KEYS_RC and
+# STUB_ISSUE_STATE.
+cat > "$TEMPLATES/ghapi" <<'EOF'
+#!/usr/bin/env bash
+case "${GH_TOKEN:-}" in
+    app-token) who=app ;;
+    issues-token) who=issues ;;
+    *) who=other ;;
+esac
+[ "${1:-}" = api ] || { echo "stub gh: only gh api" >&2; exit 2; }
+shift
+method=GET path="" fields=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -X) method="$2"; shift ;;
+        -f|-F) fields+=("$2"); shift ;;
+        --jq) shift ;;
+        --paginate) ;;
+        *) path="$1" ;;
+    esac
+    shift
+done
+echo "$who $method $path" >> "$STUB_DIR/api.log"
+for f in ${fields[@]+"${fields[@]}"}; do
+    echo "$method $path: $f" >> "$STUB_DIR/api_fields.log"
+    case "$method $path $f" in
+        "POST "*"/comments body="*) printf '%s\n' "${f#body=}" >> "$STUB_DIR/comment.txt" ;;
+    esac
+done
+case "$method $path" in
+    "GET repos/"*"/collaborators/"*"/permission")
+        if [ "${STUB_PERMISSION:-read}" = error ]; then
+            echo "gh: Bad credentials (HTTP 401)" >&2; exit 1
+        fi
+        echo "${STUB_PERMISSION:-read}" ;;
+    "GET repos/"*"/keys?per_page=100")
+        [ "${STUB_KEYS_RC:-0}" = 0 ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+        if [ -f "$STUB_DIR/keys" ]; then cat "$STUB_DIR/keys"; fi ;;
+    "POST repos/"*"/keys")
+        key=""
+        for f in ${fields[@]+"${fields[@]}"}; do
+            case "$f" in key=*) key="${f#key=}" ;; esac
+        done
+        case "${STUB_POST:-ok}" in
+            ok) echo "$key" >> "$STUB_DIR/keys"; echo '{"id": 1}' ;;
+            race|inuse)
+                if [ "${STUB_POST:-}" = race ]; then echo "$key" >> "$STUB_DIR/keys"; fi
+                echo '{"message":"Validation Failed","errors":[{"resource":"PublicKey","code":"custom","field":"key","message":"key is already in use"}],"status":"422"}'
+                echo "gh: Validation Failed (HTTP 422)" >&2; exit 1 ;;
+            *) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
+        esac ;;
+    "GET repos/"*"/issues/"*) echo "${STUB_ISSUE_STATE:-open}" ;;
+    "PUT repos/"*"/lock") [ "${STUB_LOCK_RC:-0}" = 0 ] || { echo "gh: Forbidden (HTTP 403)" >&2; exit 1; } ;;
+esac
+exit 0
 EOF
 
 cat > "$TEMPLATES/sudo" <<'EOF'
@@ -395,7 +510,7 @@ new_sandbox() {  # new_sandbox <real|stub>: a fresh HOME and stub bin; sets CUR_
     : > "$CUR_SB/stdin.txt"
     : > "$CUR_SB/events.log"
     local f
-    for f in gh sudo ps systemctl id findmnt lsblk journalctl dmesg sync sha256sum; do cp "$TEMPLATES/$f" "$CUR_SB/bin/$f"; done
+    for f in gh sudo ps systemctl id findmnt lsblk journalctl dmesg sync sha256sum hostname; do cp "$TEMPLATES/$f" "$CUR_SB/bin/$f"; done
     if [ "$1" = real ]; then
         cp "$TEMPLATES/gitwrap" "$CUR_SB/bin/git"
         cat > "$CUR_SB/home/.gitconfig" <<EOF
@@ -513,11 +628,13 @@ run_bootstrap() {  # run_bootstrap [VAR=value ...] -- [bootstrap arguments ...]
     nvme_seams
     # TMPDIR in the sandbox: a run that is killed leaves its temporary files
     # there, never in the host's /tmp. The subshell's own stderr, where bash
-    # reports a killed child, is dropped.
+    # reports a killed child, is dropped. A key request waits 2 s for the
+    # registrar, not 5 min, unless a test says otherwise.
     ( cd "$CUR_SB/home" && env -i HOME="$CUR_SB/home" PATH="$CUR_SB/bin:/usr/bin:/bin" \
           STUB_DIR="$CUR_SB" STUB_REAL_GIT="$REAL_GIT" TERM=dumb GIT_CONFIG_NOSYSTEM=1 \
           GIT_SSH_COMMAND=false MB_BIN_DIR="$CUR_SB/usr/local/bin" TMPDIR="$CUR_SB/tmp" \
           MB_ROLE_FILE="$CUR_SB/etc/rso/role" MB_RIGCAM_ENV="$CUR_SB/etc/rso/rigcam.env" \
+          MB_REGISTRAR_WAIT=2 MB_REGISTRAR_POLL=0.2 \
           "${NVME_SEAMS[@]}" ${envs[@]+"${envs[@]}"} "$BASH" "$SCRIPT" "$@" \
           <"$CUR_SB/stdin.txt" >"$CUR_SB/out.txt" 2>&1 ) 2>/dev/null
     echo $? > "$CUR_SB/rc.txt"
@@ -539,6 +656,7 @@ run_bootstrap_cut() {  # run_bootstrap, with the output going away during the in
           STUB_DIR="$CUR_SB" STUB_REAL_GIT="$REAL_GIT" TERM=dumb GIT_CONFIG_NOSYSTEM=1 \
           GIT_SSH_COMMAND=false MB_BIN_DIR="$CUR_SB/usr/local/bin" TMPDIR="$CUR_SB/tmp" \
           MB_ROLE_FILE="$CUR_SB/etc/rso/role" MB_RIGCAM_ENV="$CUR_SB/etc/rso/rigcam.env" \
+          MB_REGISTRAR_WAIT=2 MB_REGISTRAR_POLL=0.2 \
           "${NVME_SEAMS[@]}" STUB_CUT_OUTPUT=1 ${envs[@]+"${envs[@]}"} "$BASH" "$SCRIPT" "$@" \
           <"$CUR_SB/stdin.txt" >"$CUR_SB/out.fifo" 2>&1 )
     echo $? > "$CUR_SB/rc.txt"
@@ -570,6 +688,49 @@ the_log() {
     return 1
 }
 mode_600() { [ -n "$1" ] && [ -n "$(find "$1" -prune -perm 600)" ]; }
+
+# The key registrar's script, run as its workflow runs it: the issue (#7) and
+# the two tokens in the environment, gh the api stand-in, and a real ed25519 key
+# from ssh-keygen. The tokens are the words app-token and issues-token, so the
+# stand-in can tell which one each call used.
+REGISTRAR="$HERE/.github/scripts/register_deploy_key.sh"
+reg_sandbox() {  # sets CUR_SB, KEY_PUB, KEY_BLOB and KEY_FP
+    CUR_SB="$(mktemp -d)"
+    mkdir -p "$CUR_SB/bin"
+    : > "$CUR_SB/api.log"
+    : > "$CUR_SB/api_fields.log"
+    cp "$TEMPLATES/ghapi" "$CUR_SB/bin/gh"
+    chmod +x "$CUR_SB/bin/gh"
+    ssh-keygen -q -t ed25519 -N "" -C morebees-deploy -f "$CUR_SB/key" >/dev/null
+    KEY_PUB="$(cat "$CUR_SB/key.pub")"
+    KEY_BLOB="$(cut -d' ' -f2 "$CUR_SB/key.pub")"
+    KEY_FP="$(ssh-keygen -l -E sha256 -f "$CUR_SB/key.pub" | cut -d' ' -f2)"
+}
+run_registrar() {  # run_registrar [VAR=value ...] -- [script arguments ...]
+    local envs=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+    if [ "${1:-}" = "--" ]; then shift; fi
+    ( cd "$CUR_SB" && env -i HOME="$CUR_SB" PATH="$CUR_SB/bin:/usr/bin:/bin" STUB_DIR="$CUR_SB" \
+          TMPDIR="$CUR_SB" ISSUE_NUMBER=7 "ISSUE_TITLE=deploy key: lab-pi-07" "ISSUE_BODY=$KEY_PUB" \
+          ISSUE_AUTHOR=alice ISSUES_REPO=JConeLab/morebees-installer ISSUES_TOKEN=issues-token \
+          TARGET_REPO=JConeLab/MoReBeES APP_TOKEN=app-token REGISTRAR_DATE=2026-12-02 \
+          ${envs[@]+"${envs[@]}"} "$BASH" "$REGISTRAR" "$@" >"$CUR_SB/out.txt" 2>&1 )
+    echo $? > "$CUR_SB/rc.txt"
+}
+api_has()     { grep -qxF -- "$1" "$CUR_SB/api.log"; }
+field_has()   { grep -qxF -- "$1" "$CUR_SB/api_fields.log"; }
+comment_has() { grep -qF -- "$1" "$CUR_SB/comment.txt" 2>/dev/null; }
+api_order()   {  # api_order <a> <b>: both calls were made, a first
+    local a b
+    a="$(grep -nxF -- "$1" "$CUR_SB/api.log" | head -n 1 | cut -d: -f1)"
+    b="$(grep -nxF -- "$2" "$CUR_SB/api.log" | head -n 1 | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+answered() {  # answered <completed|not_planned>: issue #7 commented, closed for that reason, then locked, with the workflow's token
+    local p="repos/JConeLab/morebees-installer/issues/7"
+    api_order "issues POST $p/comments" "issues PATCH $p" && api_order "issues PATCH $p" "issues PUT $p/lock" \
+        && field_has "PATCH $p: state=closed" && field_has "PATCH $p: state_reason=$1"
+}
 
 if [ -z "$REAL_GIT" ]; then echo "git is required to run the tests"; exit 1; fi
 
@@ -2091,6 +2252,283 @@ run_bootstrap STUB_RIGCAM=open -- --standalone --only=camera
 check "--only=camera while the recorder has a session open: exit 3, the installer not run" \
     eval 'rc_is 3 && out_has "has a session open" && no_event "installer ran"'
 done_sb
+
+# --- 64 to 74: the key registrar, from the bootstrap's side ---------------------
+
+echo "64. a new Pi installed by someone who is not an admin: the key registrar adds the key"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 STUB_GH_REVOKES=1 STUB_REGISTRAR=approve \
+    STUB_REGISTRAR_AFTER=3 STUB_HOSTNAME=lab-pi-07.example.org -- --standalone
+check "exit 0" rc_is 0
+check "one key request, in the installer repository" \
+    eval 'test "$(grep -c "^gh issue create " "$CUR_SB/events.log")" = 1 && test "$(cat "$CUR_SB/issue_repo")" = JConeLab/morebees-installer'
+check "titled with the host name, without its domain" test "$(cat "$CUR_SB/issue_title")" = "deploy key: lab-pi-07"
+check "the public key is the body, and nothing else" cmp -s "$CUR_SB/issue_body" "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
+check "the request comes after the admin route failed" before "gh repo deploy-key" "gh issue create"
+check "it waited for the answer, looking until the request closed" test "$(cat "$CUR_SB/issue_views")" = 3
+check "then checked the key a second time" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2
+check "says the request is public, and what it shows" out_has "It is public and shows your GitHub name,"
+check "names the request, and how long it waits" \
+    eval 'out_has "request opened: https://github.com/JConeLab/morebees-installer/issues/42" && out_has "waiting for the registrar'"'"'s answer (up to 2 seconds)"'
+check "the key works: signed out before the installer ran" before "gh auth logout" "installer ran"
+check "a plain sign-out: the App's key does not hang on this token" no_event "--no-revoke"
+check "... which this gh revokes, and says so" out_has "This version of gh also revokes the sign-in token on GitHub."
+check "updates arrive inside the app" out_has "Future updates arrive inside the app."
+check "the log names the request" \
+    eval 'grep -qF "key request opened: https://github.com/JConeLab/morebees-installer/issues/42 (computer lab-pi-07)" "$(the_log)"'
+done_sb
+
+echo "65. the registrar does not answer in time: the install goes on, with the session kept"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+check "exit 0" rc_is 0
+check "says no answer came, and where the request stays open" \
+    out_has "the key registrar did not answer within 2 seconds; the request stays open: https://github.com/JConeLab/morebees-installer/issues/42"
+check "looked more than once" eval 'test "$(cat "$CUR_SB/issue_views")" -gt 1'
+check "the key was not checked again" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 1
+check "how to finish once the request is answered" \
+    eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"'
+check "session kept, no sign-out, no update promise" \
+    eval 'out_has "keeping your GitHub session" && no_event "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+done_sb
+
+echo "66. the registrar closes the request without a key: the person is sent to its answer"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=refuse -- --standalone
+check "exit 0" rc_is 0
+check "the key was checked again after the answer" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2
+check "points to the answer" \
+    out_has "The key registrar answered at https://github.com/JConeLab/morebees-installer/issues/42, but the key does not work from"
+check "session kept, no update promise" \
+    eval 'out_has "keeping your GitHub session" && no_event "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+done_sb
+
+echo "67. RSO_KEY_REGISTRAR=0: no request; an admin adds the key, as before"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "exit 0" rc_is 0
+check "no request opened" no_event "gh issue"
+check "says the registrar is off" out_has "the key registrar is off (RSO_KEY_REGISTRAR=0)."
+check "asks for an admin" out_has "Send the public key printed above to a repository admin, then re-run:"
+done_sb
+
+echo "68. a request that cannot be opened: an admin adds the key, as before"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 STUB_GH_ISSUE_CREATE_RC=1 -- --standalone
+check "exit 0" rc_is 0
+check "says so" out_has "could not open the key request in JConeLab/morebees-installer."
+check "nothing to wait for" no_event "gh issue view"
+check "asks for an admin" out_has "Send the public key printed above to a repository admin, then re-run:"
+done_sb
+
+echo "69. RSO_KEY_REGISTRAR_REPO sends the request elsewhere; an odd host name is made safe"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=approve RSO_KEY_REGISTRAR_REPO=someone/registrar-test \
+    "STUB_HOSTNAME=pi 5 (lab)" -- --standalone
+check "the request went to that repository" test "$(cat "$CUR_SB/issue_repo")" = someone/registrar-test
+check "the name holds only letters, digits, ., _ and -" test "$(cat "$CUR_SB/issue_title")" = "deploy key: pi-5--lab-"
+done_sb
+
+echo "70. a gh that revokes on sign-out: the sign-in that added the key (an admin's) is kept"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+check "exit 0" rc_is 0
+check "signed out with --no-revoke" event "gh auth logout --hostname github.com --no-revoke"
+check "the token stays valid on GitHub" \
+    out_has "stays valid on GitHub until you revoke it: https://github.com/settings/applications"
+check "and revoking it would delete the key: said" \
+    out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
+check "no key request" no_event "gh issue create"
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a gh without --no-revoke: a plain sign-out" \
+    eval 'event "gh auth logout --hostname github.com" && no_event "--no-revoke"'
+check "... and the same warning" out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
+done_sb
+
+echo "71. a gh that revokes on sign-out: a sign-in this run did not create is not revoked"
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+check "exit 0" rc_is 0
+check "the key already worked: neither route was needed" eval 'no_event "gh repo deploy-key" && no_event "gh issue create"'
+check "signed out with --no-revoke" event "gh auth logout --hostname github.com --no-revoke"
+check "says why" out_has "this run did not create that sign-in, so it signed out without revoking it"
+done_sb
+
+echo "72. a gh that revokes on sign-out: this run's own sign-in, which added no key, is revoked"
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+check "exit 0" rc_is 0
+check "a plain sign-out" eval 'event "gh auth logout --hostname github.com" && no_event "--no-revoke"'
+check "says gh revokes the token" out_has "This version of gh also revokes the sign-in token on GitHub."
+done_sb
+
+echo "73. a Pi that has MoreBees, whose key no longer works, set up again by a non-admin"
+installed_sandbox v0.4.9 no
+add_release v0.5.0 yes
+rm "$CUR_SB/alias.git"
+run_bootstrap RSO_GIT_REF=v0.5.0 STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=approve -- --standalone
+check "exit 0" rc_is 0
+check "one key request" test "$(grep -c "^gh issue create " "$CUR_SB/events.log")" = 1
+check "the key checked twice, against the temporary copy only" \
+    eval 'test "$(grep -c "deploy-key setup --repo $CUR_SB/home/.cache/morebees/build\." "$CUR_SB/events.log")" = 2 && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2'
+check "signed out before the installer ran" before "gh auth logout" "installer ran"
+check "the target installer ran" call_has "RSO_GIT_REF=v0.5.0"
+done_sb
+
+echo "74. the terminal role: the registrar's key works, and the session goes after the wizard"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=approve -- --terminal
+check "exit 0, one key request" eval 'rc_is 0 && test "$(grep -c "^gh issue create " "$CUR_SB/events.log")" = 1'
+check "signed out after the wizard ran" before "wizard ran" "gh auth logout"
+done_sb
+
+# --- 75 to 84: the key registrar's workflow and script ---------------------------
+
+echo "75. the registrar adds a well-formed request's key, read-only, for an account that can read the app repository"
+reg_sandbox
+run_registrar --
+check "exit 0" rc_is 0
+check "asked, with the App's token, whether the author can read the app repository" \
+    api_has "app GET repos/JConeLab/MoReBeES/collaborators/alice/permission"
+check "looked for the key among the deploy keys first" \
+    api_order "app GET repos/JConeLab/MoReBeES/keys?per_page=100" "app POST repos/JConeLab/MoReBeES/keys"
+check "added the key with the App's token, read-only" \
+    eval 'api_has "app POST repos/JConeLab/MoReBeES/keys" && field_has "POST repos/JConeLab/MoReBeES/keys: read_only=true"'
+check "the key without its comment" field_has "POST repos/JConeLab/MoReBeES/keys: key=ssh-ed25519 $KEY_BLOB"
+check "titled with the computer, the date, the author and the issue" \
+    field_has "POST repos/JConeLab/MoReBeES/keys: title=MoreBees lab-pi-07 read-only (2026-12-02, alice, installer issue #7)"
+check "answered, closed as completed and locked, with the workflow's own token" answered completed
+check "the answer says registered, with the key's fingerprint" \
+    eval 'comment_has "Registered: the read-only deploy key for \`lab-pi-07\`" && comment_has "$KEY_FP"'
+check "the log names the computer and the fingerprint" out_has "computer lab-pi-07, key $KEY_FP"
+check "the log holds no token, and nothing else of the body" \
+    eval 'out_hasnt app-token && out_hasnt issues-token && out_hasnt "$KEY_BLOB" && out_hasnt morebees-deploy'
+done_sb
+
+echo "76. the body may come with blank lines, carriage returns, spaces and a comment"
+reg_sandbox
+run_registrar "ISSUE_BODY=$(printf '\r\n\r\n  %s  \r\n\r\n' "$KEY_PUB")" --
+check "registered" eval 'rc_is 0 && api_has "app POST repos/JConeLab/MoReBeES/keys" && answered completed'
+done_sb
+
+echo "77. a request in any other form is refused, without looking up its author or adding a key"
+reg_sandbox
+long="$(printf '%064d' 0 | tr 0 a)"
+bad_len="AAAAC3NzaC1lZDI1NTE5AAAAJ${KEY_BLOB:25}"
+i=0
+for pair in "Deploy key: lab-pi-07|$KEY_PUB" \
+            "deploy key: lab pi|$KEY_PUB" \
+            "deploy key: |$KEY_PUB" \
+            "deploy key: $long|$KEY_PUB" \
+            "deploy key: lab-pi-07|" \
+            "deploy key: lab-pi-07|$KEY_PUB
+$KEY_PUB" \
+            "deploy key: lab-pi-07|$KEY_PUB
+please add this key" \
+            "deploy key: lab-pi-07|ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7" \
+            "deploy key: lab-pi-07|ssh-ed25519 ${KEY_BLOB:0:67}" \
+            "deploy key: lab-pi-07|ssh-ed25519 $bad_len"; do
+    i=$((i + 1))
+    : > "$CUR_SB/api.log"
+    : > "$CUR_SB/api_fields.log"
+    rm -f "$CUR_SB/comment.txt"
+    run_registrar "ISSUE_TITLE=${pair%%|*}" "ISSUE_BODY=${pair#*|}" --
+    check "malformed request $i: exit 0, refused (closed as not planned, locked)" eval 'rc_is 0 && answered not_planned'
+    check "malformed request $i: the answer says which form is accepted" comment_has "is not in the form the key registrar accepts"
+    check "malformed request $i: no permission lookup, no key added" \
+        eval '! grep -q "collaborators" "$CUR_SB/api.log" && ! grep -q "/keys" "$CUR_SB/api.log"'
+done
+done_sb
+
+echo "78. an account that cannot read the app repository is refused, and no key is added"
+reg_sandbox
+run_registrar STUB_PERMISSION=none --
+check "exit 0, refused: closed as not planned and locked" eval 'rc_is 0 && answered not_planned'
+check "the answer says the account cannot read the app repository" \
+    comment_has "this GitHub account cannot read the MoreBees app repository"
+check "no deploy key looked up or added" eval '! grep -q "/keys" "$CUR_SB/api.log"'
+done_sb
+reg_sandbox
+run_registrar "ISSUE_AUTHOR=octo[bot]" --
+check "an author that is not a user account: refused before any lookup" \
+    eval 'rc_is 0 && answered not_planned && ! grep -q "collaborators" "$CUR_SB/api.log"'
+done_sb
+
+echo "79. every level that can read the repository is accepted"
+for p in read triage write maintain admin; do
+    reg_sandbox
+    run_registrar "STUB_PERMISSION=$p" --
+    check "permission $p: registered" eval 'rc_is 0 && api_has "app POST repos/JConeLab/MoReBeES/keys"'
+    done_sb
+done
+
+echo "80. a key that is a deploy key already: nothing is added, and the answer says so"
+reg_sandbox
+echo "ssh-ed25519 $KEY_BLOB" > "$CUR_SB/keys"
+run_registrar --
+check "exit 0, closed as completed" eval 'rc_is 0 && answered completed'
+check "nothing added" eval '! api_has "app POST repos/JConeLab/MoReBeES/keys"'
+check "the answer says it was there already" comment_has "Already registered: the key for \`lab-pi-07\`"
+done_sb
+
+echo "81. GitHub calls the key in use: added a moment ago, or used elsewhere"
+reg_sandbox
+run_registrar STUB_POST=race --
+check "added between the look and the add: closed as already registered" \
+    eval 'rc_is 0 && answered completed && comment_has "Already registered"'
+done_sb
+reg_sandbox
+run_registrar STUB_POST=inuse --
+check "in use elsewhere: refused, and the answer says to make a new key" \
+    eval 'rc_is 0 && answered not_planned && comment_has "already in use (by another repository or an account)"'
+done_sb
+
+echo "82. a failure before an answer leaves the issue to the workflow's last step"
+for stub in STUB_PERMISSION=error STUB_KEYS_RC=1 STUB_POST=error APP_TOKEN=; do
+    reg_sandbox
+    run_registrar "$stub" --
+    check "$stub: exit 1, the issue untouched" eval 'rc_is 1 && ! grep -q "^issues " "$CUR_SB/api.log"'
+    done_sb
+done
+
+echo "83. --failed: an open request gets an answer with the run's link; a closed one keeps its own"
+reg_sandbox
+run_registrar RUN_URL=https://github.com/JConeLab/morebees-installer/actions/runs/123 -- --failed
+check "exit 0, closed as not planned and locked" eval 'rc_is 0 && answered not_planned'
+check "the answer links the run" \
+    comment_has "failed before it could answer, and added nothing. A lab admin can see what failed in the run: https://github.com/JConeLab/morebees-installer/actions/runs/123"
+check "the App's token is not used" eval '! grep -q "^app " "$CUR_SB/api.log"'
+done_sb
+reg_sandbox
+run_registrar STUB_ISSUE_STATE=closed -- --failed
+check "an issue closed already: exit 0, nothing posted" eval 'rc_is 0 && ! grep -q "comments" "$CUR_SB/api.log"'
+done_sb
+reg_sandbox
+run_registrar STUB_LOCK_RC=1 --
+check "a lock that fails: answered and closed all the same, exit 0" \
+    eval 'rc_is 0 && field_has "PATCH repos/JConeLab/morebees-installer/issues/7: state_reason=completed"'
+done_sb
+
+echo "84. the workflow: run for new issues only, every action pinned, the issue only through env"
+WF="$HERE/.github/workflows/register-deploy-key.yml"
+check "triggered by issues opened, and by nothing else" \
+    eval 'grep -q "^  issues:$" "$WF" && grep -q "^    types: \[opened\]$" "$WF" && test "$(sed -n "/^on:/,/^[a-z]/p" "$WF" | grep -c "^  [a-z_]*:$")" = 1'
+check "only for a title that starts \"deploy key: \"" \
+    grep -qF "if: startsWith(github.event.issue.title, 'deploy key: ')" "$WF"
+check "the workflow's own token may read the code and write issues, nothing more" \
+    eval 'test "$(sed -n "/^permissions:/,/^[a-z]/p" "$WF" | grep -c "^  ")" = 2 && grep -q "^  contents: read$" "$WF" && grep -q "^  issues: write$" "$WF"'
+check "the job uses the key-registrar environment" grep -q "^    environment: key-registrar$" "$WF"
+check "every action pinned to a full commit" \
+    eval '! grep -E "uses:" "$WF" | grep -vqE "uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}( |$)"'
+check "no expression inside a run line" eval '! grep -E "^ *run:" "$WF" | grep -qF "\${{"'
+check "the App's token: the app repository only, with two permissions" \
+    eval 'grep -q "^          repositories: MoReBeES$" "$WF" && grep -q "^          permission-administration: write$" "$WF" && grep -q "^          permission-metadata: read$" "$WF" && test "$(grep -c "permission-" "$WF")" = 2'
 
 echo
 echo "== $PASS passed, $FAIL failed =="

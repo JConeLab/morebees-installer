@@ -13,9 +13,15 @@
 # PRIVATE, so on a new computer this script first signs you in to GitHub with
 # your own account (a one-time browser device code, no tokens to paste), clones
 # the latest release, provisions a read-only DEPLOY KEY for unattended updates,
-# and hands off to the installer for this computer. The sign-in is removed from
-# this computer as soon as the deploy key works (standalone Pi) or after the
-# installer (terminal). The token stays valid on GitHub until it is revoked at
+# and hands off to the installer for this computer. An admin's sign-in adds the
+# key itself; anyone else's asks the MoreBees key registrar, a workflow in this
+# repository that adds it through the lab's GitHub App
+# (request_key_from_registrar). The sign-in is removed from this computer as
+# soon as the deploy key works (standalone Pi) or after the installer
+# (terminal). GitHub CLI 2.106.0 and later also revoke the token on GitHub when
+# they sign out, and GitHub then deletes every deploy key that token added, so
+# sign_out keeps a token that added this computer's key, or that this run did
+# not create. Older gh leaves the token valid on GitHub until it is revoked at
 # https://github.com/settings/applications.
 #
 # On a provisioned Raspberry Pi (standalone role: ~/rso/current exists and
@@ -45,6 +51,9 @@
 #                  a reinstall on an installed Pi takes release tags only
 #   GH_TOKEN       pre-issued token for fully headless installs (skips the
 #                  browser step; needs read access to the app repo)
+#   RSO_KEY_REGISTRAR       0: never ask the key registrar (default 1)
+#   RSO_KEY_REGISTRAR_REPO  where the key requests go (default
+#                           JConeLab/morebees-installer)
 #
 # The role flags and the two NVMe flags are consumed here; every other arg is
 # forwarded to the installer:
@@ -72,7 +81,8 @@
 # MB_DT_MODEL, MB_BOOT_DIR, MB_SYSFS, MB_PROC_CMDLINE, MB_BOOT_ID and MB_TTY (the
 # terminal stdin is reattached to and the question is read from). The commands
 # the check runs (findmnt, lsblk, journalctl, dmesg, sudo, sync) are found on
-# PATH.
+# PATH. MB_REGISTRAR_WAIT and MB_REGISTRAR_POLL set how long, in seconds, the
+# bootstrap waits for the key registrar's answer (300) and how often it looks (5).
 #
 # This file contains no secrets. Everything below runs inside main(), called
 # on the last line, so a truncated download can never execute half a script.
@@ -81,6 +91,12 @@ set -Eeuo pipefail
 APP_SLUG="${RSO_APP_REPO:-JConeLab/RenAndStimPi}"
 DEPLOY_ALIAS="github-rso"                     # scripts/setup_terminal_deploy_key.sh
 DEPLOY_KEY="$HOME/.ssh/rso_deploy_ed25519"
+# The key registrar (.github/workflows/register-deploy-key.yml in this repository)
+# adds a computer's deploy key when the person installing is not an admin.
+KEY_REGISTRAR="${RSO_KEY_REGISTRAR:-1}"
+KEY_REGISTRAR_REPO="${RSO_KEY_REGISTRAR_REPO:-JConeLab/morebees-installer}"
+REGISTRAR_WAIT="${MB_REGISTRAR_WAIT:-300}"
+REGISTRAR_POLL="${MB_REGISTRAR_POLL:-5}"
 STANDALONE_ENTRY="installers/standalone/install_standalone.sh"
 # The standalone installer's record (installers/standalone/lib/common.sh). sudo
 # resets the environment, so its RSO_STANDALONE_LOG override never reaches it.
@@ -111,6 +127,8 @@ NVME_DROP_MODELS=(KC3000 NM620)
 DID_LOGIN=0          # this run created the GitHub session
 SIGNIN_REACHED=0     # this run created or reused a GitHub session
 SSH_VERIFIED=0       # the deploy key reached the app repository in this run
+KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself (an admin's)
+REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
 SIGNED_OUT=0
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
@@ -379,6 +397,37 @@ _remove_gh_git_helpers() {
     done
 }
 
+# _gh_revokes_on_logout: this gh revokes the token on GitHub when it signs out
+# (GitHub CLI 2.106.0 and later), which its --no-revoke turns off. GitHub then
+# deletes every deploy key that token added.
+_gh_revokes_on_logout() {
+    local help
+    help="$(gh auth logout --help </dev/null 2>&1 || true)"
+    [[ "$help" == *--no-revoke* ]]
+}
+
+# _keep_token: signing out must not revoke the token on GitHub, because it added
+# this computer's deploy key (an admin's sign-in), or because this run did not
+# create it and it may have added keys before. A key the key registrar added
+# belongs to the lab's GitHub App, so a token this run created can go then.
+_keep_token() {
+    [[ "$KEY_ADDED_BY_SESSION" == 1 || "$DID_LOGIN" != 1 ]]
+}
+
+# _logout_advice <lead>: tell the person how to sign this computer out later.
+_logout_advice() {
+    if ! _gh_revokes_on_logout; then
+        warn "$1 gh auth logout --hostname github.com"
+        warn "(its token stays valid on GitHub until revoked: https://github.com/settings/applications)"
+    elif _keep_token; then
+        warn "$1 gh auth logout --hostname github.com --no-revoke"
+        warn "(--no-revoke keeps its token valid on GitHub: revoking it would delete any deploy key it added)"
+    else
+        warn "$1 gh auth logout --hostname github.com"
+        warn "(this gh also revokes its token on GitHub)"
+    fi
+}
+
 sign_out() {
     SIGNED_OUT=1
     if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
@@ -387,13 +436,38 @@ sign_out() {
         info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer to sign out."
         info "That token stays valid on GitHub until you revoke it where it was made"
         info "(a personal access token: https://github.com/settings/tokens)."
+        if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
+            warn "That token added this computer's deploy key: deleting the token also deletes the key."
+        fi
         return 0
     fi
-    gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 || true
+    local revokes=0 keep=0
+    if _gh_revokes_on_logout; then
+        revokes=1
+        if _keep_token; then keep=1; fi
+    fi
+    if [[ "$keep" == 1 ]]; then
+        gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
+    else
+        gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 || true
+    fi
     _remove_gh_git_helpers
     info "signed your GitHub account out of this computer (it updates with its own deploy key)."
-    info "The sign-in token stays valid on GitHub until you revoke it: https://github.com/settings/applications"
-    _log "signed out of GitHub; gh's git credential helper lines removed from ~/.gitconfig"
+    if [[ "$revokes" == 1 && "$keep" == 0 ]]; then
+        info "This version of gh also revokes the sign-in token on GitHub."
+    else
+        info "The sign-in token stays valid on GitHub until you revoke it: https://github.com/settings/applications"
+    fi
+    if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
+        warn "That sign-in added this computer's deploy key: revoking it also deletes the key (README: \"Your GitHub sign-in\")."
+    elif [[ "$keep" == 1 ]]; then
+        info "(this run did not create that sign-in, so it signed out without revoking it)"
+    fi
+    if [[ "$keep" == 1 ]]; then
+        _log "signed out of GitHub with --no-revoke; gh's git credential helper lines removed from ~/.gitconfig"
+    else
+        _log "signed out of GitHub; gh's git credential helper lines removed from ~/.gitconfig"
+    fi
 }
 
 resolve_release_ref() {
@@ -482,16 +556,100 @@ ensure_app_clone() {
     fi
 }
 
+# _registrar_name: this computer's name as a key request gives it: the host name
+# without its domain, every character other than a letter, digit, ".", "_" or
+# "-" made a "-", at most 63 characters ("morebees-computer" when empty).
+_registrar_name() {
+    local name
+    name="$(hostname 2>/dev/null || true)"
+    name="${name%%.*}"
+    name="$(printf '%s' "$name" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | cut -c 1-63)"
+    printf '%s\n' "${name:-morebees-computer}"
+}
+
+_secs_words() {  # _secs_words <seconds>: "5 minutes", "1 minute", "45 seconds" or "1 second"
+    if (( $1 == 60 )); then
+        printf '1 minute\n'
+    elif (( $1 > 60 && $1 % 60 == 0 )); then
+        printf '%s minutes\n' "$(( $1 / 60 ))"
+    elif (( $1 == 1 )); then
+        printf '1 second\n'
+    else
+        printf '%s seconds\n' "$1"
+    fi
+}
+
+# request_key_from_registrar <public key file>: ask the key registrar
+# (.github/workflows/register-deploy-key.yml in $KEY_REGISTRAR_REPO) to add this
+# computer's deploy key. It opens an issue titled "deploy key: <name>" with the
+# public key as its body, with this run's GitHub session, and waits until the
+# registrar answers by closing it. The registrar adds the key, read-only, when
+# the issue's author can read the app repository, which github_signin checked.
+# Returns 0 when the request closed (the caller then checks the key), 1 when the
+# registrar is off, the request could not be opened, or no answer came in time.
+request_key_from_registrar() {
+    local pub="$1" name out url num state wait_for="$REGISTRAR_WAIT" poll="$REGISTRAR_POLL"
+    local start next_note
+    REGISTRAR_ISSUE=""
+    if [[ "$KEY_REGISTRAR" == 0 ]]; then
+        info "the key registrar is off (RSO_KEY_REGISTRAR=0)."
+        return 1
+    fi
+    [[ "$wait_for" =~ ^[0-9]+$ ]] || wait_for=300
+    if ! [[ "$poll" =~ ^[0-9]*\.?[0-9]+$ ]] || [[ "$poll" =~ ^[0.]+$ ]]; then poll=5; fi
+    name="$(_registrar_name)"
+    info "asking the MoreBees key registrar to add it: a request (a GitHub issue) goes to"
+    info "$KEY_REGISTRAR_REPO from your account. It is public and shows your GitHub name,"
+    info "this computer's name ($name) and its public key; nothing secret."
+    if ! out="$(gh issue create --repo "$KEY_REGISTRAR_REPO" --title "deploy key: $name" \
+            --body "$(cat "$pub")" </dev/null 2>&1)"; then
+        warn "could not open the key request in $KEY_REGISTRAR_REPO."
+        _log "gh issue create failed: $(printf '%s\n' "$out" | tail -n 1)"
+        return 1
+    fi
+    url="$(printf '%s\n' "$out" | grep -Eo 'https://[^[:space:]]+/issues/[0-9]+' | tail -n 1 || true)"
+    num="${url##*/}"
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+        warn "opened a key request in $KEY_REGISTRAR_REPO, but gh did not name it."
+        return 1
+    fi
+    REGISTRAR_ISSUE="$url"
+    _log "key request opened: $url (computer $name)"
+    info "request opened: $url"
+    info "waiting for the registrar's answer (up to $(_secs_words "$wait_for"))…"
+    start=$SECONDS
+    next_note=$((SECONDS + 15))
+    while :; do
+        state="$(gh issue view "$num" --repo "$KEY_REGISTRAR_REPO" --json state --jq .state </dev/null 2>/dev/null || true)"
+        if [[ "$state" == CLOSED ]]; then
+            info "the registrar answered (the request is closed); checking the key…"
+            _log "key request answered after $((SECONDS - start)) s"
+            return 0
+        fi
+        if (( SECONDS - start >= wait_for )); then
+            break
+        fi
+        if (( SECONDS >= next_note )); then
+            info "… still waiting ($((SECONDS - start)) s)"
+            next_note=$((next_note + 15))
+        fi
+        sleep "$poll"
+    done
+    warn "the key registrar did not answer within $(_secs_words "$wait_for"); the request stays open: $url"
+    _log "no answer to the key request within $wait_for s"
+    return 1
+}
+
 # provision_deploy_key <checkout> [<re-run command>]
 provision_deploy_key() {
     BOOTSTRAP_STEP="deploy-key"
     # Give the box its own least-privilege, read-only SSH deploy key so updates
     # never depend on a person's account -- equally true for a standalone Pi,
-    # whose in-app update pill runs `git ls-remote` against origin. Requires the
-    # signed-in account to be a repo ADMIN to auto-register; otherwise the
-    # public key is printed for an admin to add. --repo names the checkout whose
-    # origin the setup script switches to the key (every release since v0.2.5
-    # takes it).
+    # whose in-app update pill runs `git ls-remote` against origin. An admin's
+    # sign-in registers it here; anyone else's asks the key registrar
+    # (request_key_from_registrar); when neither works, the public key is
+    # printed for an admin to add. --repo names the checkout whose origin the
+    # setup script switches to the key (every release since v0.2.5 takes it).
     local repo_dir="$1"
     local setup="$repo_dir/scripts/setup_terminal_deploy_key.sh"
     local rerun="${2:-bash $setup}"
@@ -514,6 +672,8 @@ provision_deploy_key() {
     # Pass 1 generated the key but GitHub does not know it yet -- register it.
     if [[ -f "$pub" ]] && gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
             --title "MoreBees $(hostname) read-only ($(date +%F))" 2>/dev/null; then
+        # The key now hangs on this session's token: sign_out keeps the token.
+        KEY_ADDED_BY_SESSION=1
         ok "deploy key registered on $APP_SLUG"
         # Guard the verify pass: an unguarded failure here (key-propagation
         # delay beyond the setup script's retry budget, or outbound ssh :22
@@ -528,11 +688,35 @@ provision_deploy_key() {
             warn "or this network blocks outbound ssh port 22). Continuing; verify later with:"
             warn "    $rerun"
         fi
-    else
-        warn "could not register the deploy key automatically (repo-admin permission required)."
-        warn "Send the public key printed above to a repository admin, then re-run:"
-        warn "    $rerun"
+        return 0
     fi
+
+    # Not an admin of the app repository: the key registrar can add the key.
+    local answered=0
+    if [[ -f "$pub" ]]; then
+        info "your sign-in cannot add deploy keys to $APP_SLUG (that needs admin rights)."
+        if request_key_from_registrar "$pub"; then
+            answered=1
+            if bash "$setup" --repo "$repo_dir"; then
+                SSH_VERIFIED=1
+                ok "the key registrar added the deploy key, and it works"
+                _log "deploy key added by the key registrar ($REGISTRAR_ISSUE) and verified"
+                return 0
+            fi
+        fi
+    fi
+    warn "could not register the deploy key automatically."
+    if [[ "$answered" == 1 ]]; then
+        warn "The key registrar answered at $REGISTRAR_ISSUE, but the key does not work from"
+        warn "here yet: its answer there says why, or this network blocks outbound ssh port 22."
+        warn "Once that is sorted, or a repository admin has added the public key printed above, re-run:"
+    elif [[ -n "$REGISTRAR_ISSUE" ]]; then
+        warn "Once the key request above is answered, or a repository admin has added the"
+        warn "public key printed above, re-run:"
+    else
+        warn "Send the public key printed above to a repository admin, then re-run:"
+    fi
+    warn "    $rerun"
 }
 
 finish_auth() {
@@ -548,9 +732,12 @@ finish_auth() {
     elif [[ "$DID_LOGIN" == 1 ]]; then
         warn "keeping your GitHub session so the box stays updatable."
         warn "You can revoke it anytime at https://github.com/settings/applications"
+        if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
+            warn "(it added this computer's deploy key, and revoking it also deletes that key)"
+        fi
     elif [[ "$SIGNIN_REACHED" == 1 ]]; then
         warn "a reused GitHub session is still signed in on this box."
-        warn "Once the deploy key works, sign it out with: gh auth logout --hostname github.com"
+        _logout_advice "Once the deploy key works, sign it out with:"
     fi
     AUTH_FINISHED=1
 }
@@ -2137,8 +2324,7 @@ _on_exit() {
             && command -v gh >/dev/null 2>&1 \
             && gh auth status --hostname github.com >/dev/null 2>&1; then
         warn "this run ended early; your GitHub session is still signed in on this box."
-        warn "Remove it with: gh auth logout --hostname github.com"
-        warn "(its token stays valid on GitHub until revoked: https://github.com/settings/applications)"
+        _logout_advice "Remove it with:"
     fi
     # 5 means the NVMe restart and nothing else: any other 5, such as a failing
     # command's status under set -e, ends the run with 1 instead.

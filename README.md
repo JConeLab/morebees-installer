@@ -57,7 +57,11 @@ The application repository is **private**. On a new computer the bootstrap:
 3. **Clones the latest release** and **provisions unattended updates**: it
    generates a read-only
    [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
-   scoped to the app repository and registers it.
+   scoped to the app repository and gets it added there. With an admin's sign-in
+   it adds the key itself. With anyone else's it asks the **MoreBees key
+   registrar**, which adds it within about a minute when your account can read
+   the app repository; this opens a public issue in this repository (see
+   [Your GitHub sign-in](#your-github-sign-in)).
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
@@ -307,6 +311,8 @@ Environment variables (put them before `bash` in the install line, or before
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
 | `GH_TOKEN` | pre-issued token for fully headless installs | none (browser device flow) |
 | `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b); passed to the installer on `sudo`'s command line | unset |
+| `RSO_KEY_REGISTRAR` | `0` never asks the key registrar: without an admin's sign-in, the public key is printed for an admin to add, as before | `1` |
+| `RSO_KEY_REGISTRAR_REPO` | the repository (owner/name) the key request goes to, for testing the registrar in a copy of this repository | `JConeLab/morebees-installer` |
 
 ## How a run ends
 
@@ -347,9 +353,24 @@ command never names it.
 ## Your GitHub sign-in
 
 - **What it is for.** The app repository is private. The sign-in lets this
-  computer clone it and register the computer's read-only deploy key, which needs
-  an account with admin rights on the repository. Once the key works, the
-  computer updates with the key alone, and the bootstrap signs you out.
+  computer clone it and get its own read-only deploy key added to the
+  repository. Once the key works, the computer updates with the key alone, and
+  the bootstrap signs you out.
+- **Who adds the key.** Only an admin of the app repository can add a deploy key.
+  With an admin's sign-in, the bootstrap adds it itself. With anyone else's, it
+  asks the **MoreBees key registrar**: it opens an issue in this repository
+  titled `deploy key: <computer name>`, with the computer's public key as its
+  body, and waits up to five minutes for the answer. A workflow here
+  ([`register-deploy-key.yml`](.github/workflows/register-deploy-key.yml)) adds
+  the key, read-only, when your account can read the app repository, then
+  answers on the issue, closes it and locks it. It acts through a GitHub App that
+  the lab owns, so no person's admin rights are lent out, and the key does not
+  depend on your sign-in afterwards. `RSO_KEY_REGISTRAR=0` turns the request off.
+- **What the request shows.** This repository is public, so anyone can read the
+  issue: your GitHub name, the computer's name (its host name, without the
+  domain) and its public key. None of that is secret: a public key only lets
+  GitHub check that the computer holds the matching private key, which never
+  leaves the computer, and the request carries no token or password.
 - **What the token can do.** GitHub's device flow gives `gh` a token with the
   scopes `repo`, `read:org` and `gist` (gh's minimum). `repo` grants read and
   write access to every repository your account can reach, so the token is kept
@@ -357,15 +378,24 @@ command never names it.
   removed as soon as the deploy key works, before the installer runs. The
   bootstrap never asks gh's git question, so the token does not get the
   `workflow` scope.
-- **Signing out is not revoking.** Signing out removes the token from the
-  computer (and gh's credential-helper lines from `~/.gitconfig`), but the token
-  stays valid on GitHub until you revoke it, or until GitHub revokes it after a
-  year without use. To revoke it: <https://github.com/settings/applications>,
-  under *Authorized OAuth Apps*, *GitHub CLI*, *Revoke*. That removes the GitHub
-  CLI's access everywhere you signed in with it, not only on this computer.
-- When the deploy key could not be registered or verified, the session is kept so
+- **Signing out, revoking, and the deploy key.** Signing out removes the token
+  from the computer (and gh's credential-helper lines from `~/.gitconfig`).
+  GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
+  out; older versions (Raspberry Pi OS Bookworm ships 2.23.0) leave it valid until
+  you revoke it, or until GitHub revokes it after a year without use. To revoke
+  it yourself: <https://github.com/settings/applications>, under *Authorized
+  OAuth Apps*, *GitHub CLI*, *Revoke*; that removes the GitHub CLI's access
+  everywhere you signed in with it, not only on this computer.
+- **Revoking a token deletes every deploy key that token added.** A key the
+  registrar added belongs to the lab's GitHub App, so revoking your sign-in does
+  not touch it. A key an admin's sign-in added does: revoking that sign-in, or
+  the whole *GitHub CLI* authorization above, deletes the key, and the computer
+  stops updating until it has a key again. So the bootstrap signs out without
+  revoking (`gh auth logout --no-revoke`) when your sign-in added the key itself,
+  or when it reused a sign-in that this run did not create, and says so.
+- When the deploy key could not be added or verified, the session is kept so
   that the computer stays updatable, and the bootstrap says so; revoke it on the
-  same page when you no longer need it.
+  same page when you no longer need it, keeping in mind the point above.
 
 ## Security notes
 
@@ -384,6 +414,12 @@ command never names it.
 - The deploy key left on the computer is **read-only** and scoped to the single
   app repository; revoke it at any time under the app repository's
   *Settings*, *Deploy keys*.
+- The key registrar's GitHub App can administer the app repository: adding a
+  deploy key needs that, and GitHub offers nothing narrower. Its private key is a
+  secret of this repository's `key-registrar` environment, which only workflows
+  on `main` can use. The workflow takes nothing from an issue but a computer name
+  and an ed25519 public key, checks both before using them, and adds keys
+  read-only, only for accounts that can already read the app repository.
 - To read the scripts before running them, open `install.sh`
   (`curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | less`),
   or run the first part of the long line, then `less "$mb"`, then `bash "$mb"`.
@@ -399,9 +435,14 @@ command never names it.
 - **"this GitHub account cannot access ..."**: your account lacks read access to
   the private app repository; ask an admin to invite you. The session that was
   used stays signed in, and the bootstrap prints how to remove it.
-- **"could not register the deploy key automatically"**: registering deploy keys
-  needs repo-admin permission. The public key is printed; send it to an admin to
-  add under *Settings*, *Deploy keys* (read-only), then re-run the printed command.
+- **"could not register the deploy key automatically"**: neither your sign-in
+  (adding deploy keys needs admin rights) nor the key registrar added the key.
+  When the bootstrap opened a key request, it names it: the registrar's answer
+  there says why, for example an account that cannot read the app repository. A
+  request with no answer after five minutes stays open (GitHub Actions may be
+  slow); once it is closed, re-run the printed command. Otherwise the public key
+  is printed: send it to an admin to add under *Settings*, *Deploy keys*
+  (read-only), then re-run the printed command.
 - **"MoreBees is in use"**: an `--only` run of phase 20, 70, 75 or 90, or on a
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
@@ -436,10 +477,36 @@ undo command runs as printed) and kernel log for the NVMe check, and real git
 against a small
 stand-in for the app repository (Linux or macOS; it needs git and bash). No test
 reads or changes the computer it runs on; `install.sh` runs there too, against a
-stand-in `curl` and a stand-in bootstrap. Every shell file must be clean under
-ShellCheck 0.11.0: `shellcheck *.sh scripts/*.sh tests/*.sh`.
+stand-in `curl` and a stand-in bootstrap. The key registrar's script runs there
+too, against a stand-in `gh api` and a real key from `ssh-keygen`, and its
+workflow file is checked for its trigger, permissions and pinned actions. Every
+shell file must be clean under ShellCheck 0.11.0:
+`shellcheck *.sh scripts/*.sh tests/*.sh .github/scripts/*.sh`.
 `.github/workflows/ci.yml` runs both on every pull request and on every push to
 `main`.
+
+### The key registrar
+
+`.github/workflows/register-deploy-key.yml` runs
+`.github/scripts/register_deploy_key.sh` for every issue opened with a title
+that starts `deploy key: ` (see [Your GitHub sign-in](#your-github-sign-in)). It
+needs:
+
+- the GitHub App **MoreBees Key Registrar**, owned by JConeLab, with the
+  repository permission *Administration: Read and write* (and *Metadata*), no
+  webhook, installed on the app repository only. Only an organization owner can
+  install or approve it, because of that permission;
+- the environment `key-registrar` in this repository, usable from `main` only,
+  holding the secret `KEY_REGISTRAR_PRIVATE_KEY` (the App's private key, the
+  whole `.pem`) and the variable `KEY_REGISTRAR_CLIENT_ID` (the App's client ID).
+
+To rotate the App's key: generate a new private key on the App's settings page,
+replace the secret, then delete the old key there. Keys the App added stay when
+it is rotated, uninstalled or deleted. Each request's issue shows its answer,
+and each run's log names the computer, the key's fingerprint and the outcome.
+To check it end to end, open an issue `deploy key: registrar-test` here with a
+throwaway key's `.pub` line as its body, then delete that deploy key from the
+app repository afterwards.
 
 ### Trying a branch on a Pi
 
