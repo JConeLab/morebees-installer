@@ -368,9 +368,13 @@ command never names it.
   depend on your sign-in afterwards. `RSO_KEY_REGISTRAR=0` turns the request off.
 - **What the request shows.** This repository is public, so anyone can read the
   issue: your GitHub name, the computer's name (its host name, without the
-  domain) and its public key. None of that is secret: a public key only lets
-  GitHub check that the computer holds the matching private key, which never
-  leaves the computer, and the request carries no token or password.
+  domain) and its public key, and the registrar's answer, which says whether
+  your account can read the app repository. The request carries no secret: no
+  token, no password, and a public key only lets GitHub check that the computer
+  holds the matching private key, which never leaves the computer. A public key
+  can be used only once on GitHub, though, so in the minute before the registrar
+  adds it, someone could add it elsewhere first; the computer then needs a new
+  key (see [Troubleshooting](#troubleshooting)).
 - **What the token can do.** GitHub's device flow gives `gh` a token with the
   scopes `repo`, `read:org` and `gist` (gh's minimum). `repo` grants read and
   write access to every repository your account can reach, so the token is kept
@@ -415,11 +419,20 @@ command never names it.
   app repository; revoke it at any time under the app repository's
   *Settings*, *Deploy keys*.
 - The key registrar's GitHub App can administer the app repository: adding a
-  deploy key needs that, and GitHub offers nothing narrower. Its private key is a
-  secret of this repository's `key-registrar` environment, which only workflows
-  on `main` can use. The workflow takes nothing from an issue but a computer name
-  and an ed25519 public key, checks both before using them, and adds keys
-  read-only, only for accounts that can already read the app repository.
+  deploy key needs that, and GitHub offers nothing narrower (the same permission
+  can delete that repository). Its private key is a secret of this repository's
+  `key-registrar` environment, which only workflows on `main` can use, so
+  whoever can land a change on `main` can use the App: the review rule on `main`
+  is what guards it.
+- The workflow uses only three things from an issue: its author, a computer name
+  and an ed25519 public key. It checks each before using it, and adds keys
+  read-only, only when the author can read the app repository. It trusts that
+  the author opened the issue: an app or token the person has allowed to open
+  issues on public repositories can therefore ask for a key in their name.
+- A key the registrar adds stays when the person who asked loses access to the
+  app repository, and revoking their tokens does not remove it. When someone
+  leaves, delete the deploy keys whose titles name their GitHub name (each title
+  ends `(<date>, <name>, installer issue #<n>)`).
 - To read the scripts before running them, open `install.sh`
   (`curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | less`),
   or run the first part of the long line, then `less "$mb"`, then `bash "$mb"`.
@@ -438,11 +451,28 @@ command never names it.
 - **"could not register the deploy key automatically"**: neither your sign-in
   (adding deploy keys needs admin rights) nor the key registrar added the key.
   When the bootstrap opened a key request, it names it: the registrar's answer
-  there says why, for example an account that cannot read the app repository. A
-  request with no answer after five minutes stays open (GitHub Actions may be
-  slow); once it is closed, re-run the printed command. Otherwise the public key
-  is printed: send it to an admin to add under *Settings*, *Deploy keys*
-  (read-only), then re-run the printed command.
+  there says why, for example an account that cannot read the app repository.
+  A request is usually answered within a minute; once it closes with
+  "Registered", re-run the printed command. One still open after 15 minutes
+  will not be answered (GitHub Actions did not run it): ask the registrar again
+  by hand (below) or an admin. Otherwise the public key is printed: send it to
+  an admin to add under *Settings*, *Deploy keys* (read-only), then re-run the
+  printed command.
+- **Asking the key registrar by hand**: open an issue in this repository, signed
+  in as an account that can read the app repository (on the website, or with
+  `gh issue create`), titled `deploy key: <the computer's name>` (letters,
+  digits, `.`, `_` and `-` only), with the computer's public key as the only
+  line of its body: `cat ~/.ssh/rso_deploy_ed25519.pub` on that computer prints
+  it. When the issue closes with "Registered", run on the computer
+  `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current`.
+- **A key that is in use elsewhere** (the registrar answers "already in use", or
+  the bootstrap says so): GitHub lets a public key be used only once, and this
+  one is on another repository or an account. Give the computer a new key: on
+  it, run
+  `mv ~/.ssh/rso_deploy_ed25519 ~/.ssh/rso_deploy_ed25519.in-use && mv ~/.ssh/rso_deploy_ed25519.pub ~/.ssh/rso_deploy_ed25519.pub.in-use`,
+  then `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current`,
+  which makes a new key and prints it, and ask the registrar by hand (above) or
+  an admin to add it.
 - **"MoreBees is in use"**: an `--only` run of phase 20, 70, 75 or 90, or on a
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
@@ -500,10 +530,18 @@ needs:
   holding the secret `KEY_REGISTRAR_PRIVATE_KEY` (the App's private key, the
   whole `.pem`) and the variable `KEY_REGISTRAR_CLIENT_ID` (the App's client ID).
 
+Whoever can land a change on `main` can use the App, so `main`'s review rule
+guards the App as much as it guards what every computer installs. In the
+environment's settings, leave "Allow administrators to bypass configured
+protection rules" off, so that an admin cannot use it from another branch.
+
 To rotate the App's key: generate a new private key on the App's settings page,
 replace the secret, then delete the old key there. Keys the App added stay when
-it is rotated, uninstalled or deleted. Each request's issue shows its answer,
-and each run's log names the computer, the key's fingerprint and the outcome.
+it is rotated, uninstalled or deleted, and when the person who asked for them
+loses access: review the app repository's deploy keys now and then, and when
+someone leaves, delete the keys whose titles name them. Each request's issue
+shows its answer, and each run's log names the computer, the key's fingerprint
+and the outcome.
 To check it end to end, open an issue `deploy key: registrar-test` here with a
 throwaway key's `.pub` line as its body, then delete that deploy key from the
 app repository afterwards.

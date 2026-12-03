@@ -33,18 +33,28 @@
 # The log names only the issue's number, the validated name, the key's
 # fingerprint and the outcome: no token, and nothing else from the issue.
 #
+# Only an issue whose title is exactly "deploy key: <name>", as the bootstrap
+# writes it, is a request. The workflow's filter (startsWith) ignores letter case
+# and takes any text after the prefix, so anything else that reaches the script,
+# a person's question titled "Deploy key: ..." for example, is left alone: no
+# answer, no close, no lock.
+#
 # Exit status: 0 when the issue has its answer, and is closed and locked (the
-# key registered, already there, or refused); 1 when something failed first, and
-# the workflow's last step then answers with --failed; 2 for a wrong argument.
+# key registered, already there, or refused), or is not a request; 1 when
+# something failed first, and the workflow's last step then answers with
+# --failed; 2 for a wrong argument.
 set -Eeuo pipefail
 
 # The permission levels that can read the repository: GitHub's legacy levels
 # (read, write, admin) and the role names (triage, maintain).
 ALLOWED_PERMISSIONS=" read triage write maintain admin "
+# A request's body is one line of about 100 characters; anything much longer is
+# refused before it is parsed, so a huge body cannot keep the runner busy.
+MAX_BODY=1024
 
-MALFORMED="Not registered: this request is not in the form the key registrar accepts, so nothing was added. The MoreBees bootstrap opens these requests itself, with the title \`deploy key: <name>\` (<name> is 1 to 63 letters, digits, \`.\`, \`_\` or \`-\`) and the computer's ed25519 public key as the only line of the body."
+MALFORMED="Not registered: the body of this request is not one ed25519 public key, so nothing was added. The MoreBees bootstrap opens these requests itself, with the computer's public key (\`ssh-ed25519 AAAA...\`) as the only line of the body."
 NO_ACCESS="Not registered: this GitHub account cannot read the MoreBees app repository, so the key registrar adds no key for it. Ask a lab admin for access, then run the install again."
-IN_USE="Not registered: GitHub reports this key as already in use (by another repository or an account), so it cannot be added here. Make a new key on the computer, then run the install again."
+IN_USE="Not registered: GitHub reports this key as already in use (by another repository or an account), so it cannot be added here. The computer needs a new key: see \"A key that is in use elsewhere\" in this repository's README."
 
 log() { printf 'registrar: %s\n' "$*"; }
 
@@ -71,9 +81,22 @@ answer() {
     exit 0
 }
 
+# request_name: the computer's name when the issue's title is exactly
+# "deploy key: <name>" with a valid name; fails for any other title.
+request_name() {
+    local name=""
+    if [[ "${ISSUE_TITLE:-}" == "deploy key: "* ]]; then
+        name="${ISSUE_TITLE#deploy key: }"
+    fi
+    [[ "$name" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || return 1
+    printf '%s\n' "$name"
+}
+
 # key_blob <body>: the base64 part of the ed25519 public key that the body holds
-# as its only non-blank line. Fails for anything else.
+# as its only non-blank line. Fails for anything else, a body over MAX_BODY
+# characters included.
 key_blob() {
+    (( ${#1} <= MAX_BODY )) || return 1
     local body="${1//$'\r'/}" line found="" n=0
     local re='^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48})( .*)?$'
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -118,7 +141,7 @@ key_present() {
 
 register() {
     local v name="" blob fp perm title out status
-    for v in ISSUE_NUMBER ISSUE_TITLE ISSUE_AUTHOR ISSUES_REPO ISSUES_TOKEN TARGET_REPO APP_TOKEN; do
+    for v in ISSUE_NUMBER ISSUE_AUTHOR ISSUES_REPO ISSUES_TOKEN TARGET_REPO APP_TOKEN; do
         need "$v"
     done
     if ! [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
@@ -131,12 +154,9 @@ register() {
     fi
 
     # 1. The request's form: a name in the title, one ed25519 key in the body.
-    if [[ "$ISSUE_TITLE" == "deploy key: "* ]]; then
-        name="${ISSUE_TITLE#deploy key: }"
-    fi
-    if ! [[ "$name" =~ ^[A-Za-z0-9._-]{1,63}$ ]]; then
-        log "issue #$ISSUE_NUMBER: the title is not \"deploy key: <name>\"; refused"
-        answer not_planned "$MALFORMED"
+    if ! name="$(request_name)"; then
+        log "issue #$ISSUE_NUMBER: not a key request (its title is not \"deploy key: <name>\"); left alone"
+        exit 0
     fi
     if ! blob="$(key_blob "${ISSUE_BODY:-}")" || ! fp="$(key_fingerprint "$blob")"; then
         log "issue #$ISSUE_NUMBER ($name): the body is not one ed25519 public key; refused"
@@ -194,6 +214,10 @@ failed_answer() {
         log "ISSUE_NUMBER is not a number"
         exit 1
     fi
+    if ! request_name >/dev/null; then
+        log "issue #$ISSUE_NUMBER: not a key request; left alone"
+        exit 0
+    fi
     # An issue that already has its answer keeps it.
     state="$(issues_api "repos/$ISSUES_REPO/issues/$ISSUE_NUMBER" --jq .state)"
     if [[ "$state" == closed ]]; then
@@ -201,10 +225,10 @@ failed_answer() {
         exit 0
     fi
     if [[ "${RUN_URL:-}" =~ ^https://[A-Za-z0-9./_-]+$ ]]; then
-        link=" A lab admin can see what failed in the run: $RUN_URL"
+        link=" A lab admin can see in the run what happened, and whether the key was added: $RUN_URL"
     fi
     log "issue #$ISSUE_NUMBER: the run failed before an answer; closing the request"
-    answer not_planned "Not registered: the key registrar failed before it could answer, and added nothing.${link}"
+    answer not_planned "The key registrar could not finish this request, so the computer that asked stops waiting and falls back to asking a lab admin.${link}"
 }
 
 case "${1:-}" in

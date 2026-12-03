@@ -416,7 +416,10 @@ _keep_token() {
 
 # _logout_advice <lead>: tell the person how to sign this computer out later.
 _logout_advice() {
-    if ! _gh_revokes_on_logout; then
+    if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        # gh refuses to sign out a token that comes from the environment.
+        warn "(the token came from GH_TOKEN or GITHUB_TOKEN, so nothing is stored on this computer to sign out)"
+    elif ! _gh_revokes_on_logout; then
         warn "$1 gh auth logout --hostname github.com"
         warn "(its token stays valid on GitHub until revoked: https://github.com/settings/applications)"
     elif _keep_token; then
@@ -441,20 +444,32 @@ sign_out() {
         fi
         return 0
     fi
-    local revokes=0 keep=0
+    local revokes=0 keep=0 not_revoked=0
     if _gh_revokes_on_logout; then
         revokes=1
         if _keep_token; then keep=1; fi
     fi
     if [[ "$keep" == 1 ]]; then
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
-    else
-        gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 || true
+    elif ! gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 && [[ "$revokes" == 1 ]]; then
+        # A gh that revokes keeps the credentials and fails when the revocation
+        # fails or cannot be confirmed: take the token off this computer anyway.
+        not_revoked=1
+        gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     fi
     _remove_gh_git_helpers
+    if gh auth status --hostname github.com >/dev/null 2>&1; then
+        warn "the GitHub sign-in could not be removed from this computer."
+        _logout_advice "Remove it with:"
+        _log "sign-out failed: gh auth status still answers"
+        return 0
+    fi
     info "signed your GitHub account out of this computer (it updates with its own deploy key)."
-    if [[ "$revokes" == 1 && "$keep" == 0 ]]; then
-        info "This version of gh also revokes the sign-in token on GitHub."
+    if [[ "$not_revoked" == 1 ]]; then
+        warn "gh could not revoke the sign-in token on GitHub, so it is still valid there until you"
+        warn "revoke it: https://github.com/settings/applications"
+    elif [[ "$revokes" == 1 && "$keep" == 0 ]]; then
+        info "This version of gh also revoked the sign-in token on GitHub."
     else
         info "The sign-in token stays valid on GitHub until you revoke it: https://github.com/settings/applications"
     fi
@@ -591,10 +606,11 @@ request_key_from_registrar() {
     local pub="$1" name out url num state wait_for="$REGISTRAR_WAIT" poll="$REGISTRAR_POLL"
     local start next_note
     REGISTRAR_ISSUE=""
-    if [[ "$KEY_REGISTRAR" == 0 ]]; then
-        info "the key registrar is off (RSO_KEY_REGISTRAR=0)."
-        return 1
-    fi
+    case "$(printf '%s' "$KEY_REGISTRAR" | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|off)
+            info "the key registrar is off (RSO_KEY_REGISTRAR=$KEY_REGISTRAR)."
+            return 1 ;;
+    esac
     [[ "$wait_for" =~ ^[0-9]+$ ]] || wait_for=300
     if ! [[ "$poll" =~ ^[0-9]*\.?[0-9]+$ ]] || [[ "$poll" =~ ^[0.]+$ ]]; then poll=5; fi
     name="$(_registrar_name)"
@@ -670,8 +686,11 @@ provision_deploy_key() {
     fi
 
     # Pass 1 generated the key but GitHub does not know it yet -- register it.
-    if [[ -f "$pub" ]] && gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
-            --title "MoreBees $(hostname) read-only ($(date +%F))" 2>/dev/null; then
+    # gh's error, when it fails, tells a key that is in use already from a
+    # sign-in that may not add keys.
+    local add_err=""
+    if [[ -f "$pub" ]] && add_err="$(gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
+            --title "MoreBees $(hostname) read-only ($(date +%F))" 2>&1 >/dev/null)"; then
         # The key now hangs on this session's token: sign_out keeps the token.
         KEY_ADDED_BY_SESSION=1
         ok "deploy key registered on $APP_SLUG"
@@ -692,9 +711,17 @@ provision_deploy_key() {
     fi
 
     # Not an admin of the app repository: the key registrar can add the key.
-    local answered=0
-    if [[ -f "$pub" ]]; then
-        info "your sign-in cannot add deploy keys to $APP_SLUG (that needs admin rights)."
+    # A key GitHub calls in use is on the app repository already (then this
+    # network may block ssh) or on another repository or an account: the
+    # registrar would get the same answer, so it is not asked.
+    local answered=0 in_use=0
+    if [[ "$add_err" == *"already in use"* ]]; then
+        in_use=1
+        warn "GitHub says this computer's key is already in use: it is on $APP_SLUG already,"
+        warn "or on another repository or an account. If it is on $APP_SLUG, it does not work"
+        warn "from here: this network may block outbound ssh port 22."
+    elif [[ -f "$pub" ]]; then
+        info "your sign-in could not add the deploy key to $APP_SLUG (adding one needs admin rights)."
         if request_key_from_registrar "$pub"; then
             answered=1
             if bash "$setup" --repo "$repo_dir"; then
@@ -706,7 +733,10 @@ provision_deploy_key() {
         fi
     fi
     warn "could not register the deploy key automatically."
-    if [[ "$answered" == 1 ]]; then
+    if [[ "$in_use" == 1 ]]; then
+        warn "A key in use elsewhere needs replacing: see \"A key that is in use elsewhere\" in the"
+        warn "README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
+    elif [[ "$answered" == 1 ]]; then
         warn "The key registrar answered at $REGISTRAR_ISSUE, but the key does not work from"
         warn "here yet: its answer there says why, or this network blocks outbound ssh port 22."
         warn "Once that is sorted, or a repository admin has added the public key printed above, re-run:"
@@ -731,13 +761,17 @@ finish_auth() {
         sign_out
     elif [[ "$DID_LOGIN" == 1 ]]; then
         warn "keeping your GitHub session so the box stays updatable."
-        warn "You can revoke it anytime at https://github.com/settings/applications"
+        _logout_advice "When you no longer need it, sign it out with:"
         if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
             warn "(it added this computer's deploy key, and revoking it also deletes that key)"
         fi
     elif [[ "$SIGNIN_REACHED" == 1 ]]; then
-        warn "a reused GitHub session is still signed in on this box."
-        _logout_advice "Once the deploy key works, sign it out with:"
+        if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+            info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer."
+        else
+            warn "a reused GitHub session is still signed in on this box."
+            _logout_advice "Once the deploy key works, sign it out with:"
+        fi
     fi
     AUTH_FINISHED=1
 }
@@ -2320,7 +2354,10 @@ _on_exit() {
     _remove_build
     _nvme_remove_staged
     [[ -z "$APP_DIR" ]] || _ensure_ssh_origin
+    # A token from GH_TOKEN or GITHUB_TOKEN is not stored here, so there is
+    # nothing to sign out.
     if [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
+            && [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 \
             && gh auth status --hostname github.com >/dev/null 2>&1; then
         warn "this run ended early; your GitHub session is still signed in on this box."

@@ -102,10 +102,22 @@ case "$1 ${2:-}" in
             git config --global --add "credential.https://$h.helper" "!/usr/bin/gh auth git-credential"
         done
         exit 0 ;;
-    "auth logout") rm -f "$STUB_DIR/gh_session"; exit 0 ;;
+    "auth logout")
+        # STUB_GH_REVOKE_FAILS=1: a revoking logout whose revocation fails, which
+        # keeps the session and exits 1, as gh 2.106.0 does.
+        case " $* " in
+            *" --no-revoke "*) ;;
+            *) if [ "${STUB_GH_REVOKE_FAILS:-0}" = 1 ]; then
+                   echo "failed to revoke GitHub CLI OAuth token" >&2; exit 1
+               fi ;;
+        esac
+        rm -f "$STUB_DIR/gh_session"; exit 0 ;;
     "repo deploy-key")
-        # Registered: the deploy-key URL now reaches the sandbox remote.
-        [ "${STUB_GH_DEPLOYKEY_RC:-0}" = 0 ] || exit "$STUB_GH_DEPLOYKEY_RC"
+        # Registered: the deploy-key URL now reaches the sandbox remote. A
+        # refusal prints STUB_GH_DEPLOYKEY_ERR (a non-admin's 404 by default).
+        if [ "${STUB_GH_DEPLOYKEY_RC:-0}" != 0 ]; then
+            echo "${STUB_GH_DEPLOYKEY_ERR:-HTTP 404: Not Found}" >&2; exit "$STUB_GH_DEPLOYKEY_RC"
+        fi
         if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/alias.git"; fi
         exit 0 ;;
     "issue create")
@@ -123,9 +135,15 @@ case "$1 ${2:-}" in
             esac
             shift
         done
+        if [ "${STUB_GH_ISSUE_CREATE_NOURL:-0}" = 1 ]; then echo "created"; exit 0; fi
         echo "https://github.com/$(cat "$STUB_DIR/issue_repo")/issues/42"
         exit 0 ;;
     "issue view")
+        # Only the exact look the bootstrap makes gets an answer: issue 42, the
+        # request's repository, the state as bare text.
+        if [ "$*" != "issue view 42 --repo $(cat "$STUB_DIR/issue_repo" 2>/dev/null) --json state --jq .state" ]; then
+            echo "stub gh: unexpected arguments: $*" >&2; exit 1
+        fi
         # The registrar's answer, at the STUB_REGISTRAR_AFTER-th look (default
         # the first): approve adds the key and closes the request, refuse closes
         # it without a key, and with neither it stays open.
@@ -499,6 +517,8 @@ if [ ! -f "$HOME/.ssh/rso_deploy_ed25519" ]; then
     echo "ssh-ed25519 AAAA stand-in" > "$HOME/.ssh/rso_deploy_ed25519.pub"
 fi
 if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
+# STUB_KEY_VERIFY_FAILS=1: the check never passes, as on a network that blocks ssh.
+[ "${STUB_KEY_VERIFY_FAILS:-0}" = 0 ] || exit 1
 GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "git@github-rso:JConeLab/RenAndStimPi.git" HEAD >/dev/null 2>&1
 EOF
 
@@ -2272,7 +2292,7 @@ check "names the request, and how long it waits" \
     eval 'out_has "request opened: https://github.com/JConeLab/morebees-installer/issues/42" && out_has "waiting for the registrar'"'"'s answer (up to 2 seconds)"'
 check "the key works: signed out before the installer ran" before "gh auth logout" "installer ran"
 check "a plain sign-out: the App's key does not hang on this token" no_event "--no-revoke"
-check "... which this gh revokes, and says so" out_has "This version of gh also revokes the sign-in token on GitHub."
+check "... which this gh revokes, and says so" out_has "This version of gh also revoked the sign-in token on GitHub."
 check "updates arrive inside the app" out_has "Future updates arrive inside the app."
 check "the log names the request" \
     eval 'grep -qF "key request opened: https://github.com/JConeLab/morebees-installer/issues/42 (computer lab-pi-07)" "$(the_log)"'
@@ -2365,7 +2385,7 @@ ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
 check "exit 0" rc_is 0
 check "a plain sign-out" eval 'event "gh auth logout --hostname github.com" && no_event "--no-revoke"'
-check "says gh revokes the token" out_has "This version of gh also revokes the sign-in token on GitHub."
+check "says gh revokes the token" out_has "This version of gh also revoked the sign-in token on GitHub."
 done_sb
 
 echo "73. a Pi that has MoreBees, whose key no longer works, set up again by a non-admin"
@@ -2417,33 +2437,43 @@ run_registrar "ISSUE_BODY=$(printf '\r\n\r\n  %s  \r\n\r\n' "$KEY_PUB")" --
 check "registered" eval 'rc_is 0 && api_has "app POST repos/JConeLab/MoReBeES/keys" && answered completed'
 done_sb
 
-echo "77. a request in any other form is refused, without looking up its author or adding a key"
+echo "77. a malformed key is refused, without looking up its author or adding a key; an issue that is not a request is left alone"
 reg_sandbox
 long="$(printf '%064d' 0 | tr 0 a)"
 bad_len="AAAAC3NzaC1lZDI1NTE5AAAAJ${KEY_BLOB:25}"
 i=0
-for pair in "Deploy key: lab-pi-07|$KEY_PUB" \
-            "deploy key: lab pi|$KEY_PUB" \
-            "deploy key: |$KEY_PUB" \
-            "deploy key: $long|$KEY_PUB" \
-            "deploy key: lab-pi-07|" \
-            "deploy key: lab-pi-07|$KEY_PUB
+for body in "" \
+             "$KEY_PUB
 $KEY_PUB" \
-            "deploy key: lab-pi-07|$KEY_PUB
+             "$KEY_PUB
 please add this key" \
-            "deploy key: lab-pi-07|ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7" \
-            "deploy key: lab-pi-07|ssh-ed25519 ${KEY_BLOB:0:67}" \
-            "deploy key: lab-pi-07|ssh-ed25519 $bad_len"; do
+             "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7" \
+             "ssh-ed25519 ${KEY_BLOB:0:67}" \
+             "ssh-ed25519 $bad_len"; do
     i=$((i + 1))
     : > "$CUR_SB/api.log"
     : > "$CUR_SB/api_fields.log"
     rm -f "$CUR_SB/comment.txt"
-    run_registrar "ISSUE_TITLE=${pair%%|*}" "ISSUE_BODY=${pair#*|}" --
-    check "malformed request $i: exit 0, refused (closed as not planned, locked)" eval 'rc_is 0 && answered not_planned'
-    check "malformed request $i: the answer says which form is accepted" comment_has "is not in the form the key registrar accepts"
-    check "malformed request $i: no permission lookup, no key added" \
+    run_registrar "ISSUE_BODY=$body" --
+    check "malformed key $i: exit 0, refused (closed as not planned, locked)" eval 'rc_is 0 && answered not_planned'
+    check "malformed key $i: the answer says the body is not one ed25519 public key" comment_has "is not one ed25519 public key"
+    check "malformed key $i: no permission lookup, no key added" \
         eval '! grep -q "collaborators" "$CUR_SB/api.log" && ! grep -q "/keys" "$CUR_SB/api.log"'
 done
+i=0
+for title in "Deploy key: lab-pi-07" "deploy key: lab pi" "deploy key: " "deploy key: $long" "deploy keys: lab-pi-07" ""; do
+    i=$((i + 1))
+    : > "$CUR_SB/api.log"
+    run_registrar "ISSUE_TITLE=$title" --
+    check "not a request $i: exit 0, left alone (no call at all)" eval 'rc_is 0 && test ! -s "$CUR_SB/api.log"'
+    check "not a request $i: the log says so" out_has "not a key request"
+done
+: > "$CUR_SB/api.log"
+SECONDS=0
+run_registrar "ISSUE_BODY=a$(printf '%65000s' '')
+b" --
+secs=$SECONDS
+check "a body of 65,000 characters is refused at once, unparsed ($secs s)" eval 'rc_is 0 && answered not_planned && test "$secs" -le 5'
 done_sb
 
 echo "78. an account that cannot read the app repository is refused, and no key is added"
@@ -2501,13 +2531,17 @@ echo "83. --failed: an open request gets an answer with the run's link; a closed
 reg_sandbox
 run_registrar RUN_URL=https://github.com/JConeLab/morebees-installer/actions/runs/123 -- --failed
 check "exit 0, closed as not planned and locked" eval 'rc_is 0 && answered not_planned'
-check "the answer links the run" \
-    comment_has "failed before it could answer, and added nothing. A lab admin can see what failed in the run: https://github.com/JConeLab/morebees-installer/actions/runs/123"
+check "the answer says the computer stops waiting, and links the run" \
+    comment_has "could not finish this request, so the computer that asked stops waiting and falls back to asking a lab admin. A lab admin can see in the run what happened, and whether the key was added: https://github.com/JConeLab/morebees-installer/actions/runs/123"
 check "the App's token is not used" eval '! grep -q "^app " "$CUR_SB/api.log"'
 done_sb
 reg_sandbox
 run_registrar STUB_ISSUE_STATE=closed -- --failed
 check "an issue closed already: exit 0, nothing posted" eval 'rc_is 0 && ! grep -q "comments" "$CUR_SB/api.log"'
+done_sb
+reg_sandbox
+run_registrar "ISSUE_TITLE=Deploy key: why does it fail?" -- --failed
+check "an issue that is not a request: exit 0, left alone (no call at all)" eval 'rc_is 0 && test ! -s "$CUR_SB/api.log"'
 done_sb
 reg_sandbox
 run_registrar STUB_LOCK_RC=1 --
@@ -2529,6 +2563,84 @@ check "every action pinned to a full commit" \
 check "no expression inside a run line" eval '! grep -E "^ *run:" "$WF" | grep -qF "\${{"'
 check "the App's token: the app repository only, with two permissions" \
     eval 'grep -q "^          repositories: MoReBeES$" "$WF" && grep -q "^          permission-administration: write$" "$WF" && grep -q "^          permission-metadata: read$" "$WF" && test "$(grep -c "permission-" "$WF")" = 2'
+check "the request is answered when a step fails, runs out of time or is cancelled" \
+    eval 'grep -q "^        if: failure() || cancelled()$" "$WF" && grep -q "^        timeout-minutes: 3$" "$WF" && grep -A 9 "if: failure() || cancelled()" "$WF" | grep -qF "ISSUE_TITLE: \${{ github.event.issue.title }}"'
+
+# --- 85 to 91: the key registrar: sign-out and the request's edge cases ----------
+
+echo "85. a revoking sign-out that fails: the token still leaves the computer, and the run says it is still valid"
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_REVOKE_FAILS=1 -- --standalone
+check "exit 0" rc_is 0
+check "a plain sign-out first, then one with --no-revoke" \
+    before "gh auth logout --hostname github.com" "gh auth logout --hostname github.com --no-revoke"
+check "the session is gone from the computer" test ! -e "$CUR_SB/gh_session"
+check "says the token is still valid on GitHub" out_has "gh could not revoke the sign-in token on GitHub, so it is still valid there until you"
+check "never says it was revoked" out_hasnt "also revoked the sign-in token"
+done_sb
+
+echo "86. a sign-out that leaves the session: said, with how to remove it"
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+cat > "$CUR_SB/bin/gh.real" < "$CUR_SB/bin/gh"
+chmod +x "$CUR_SB/bin/gh.real"
+# A gh whose logout does nothing: the session survives every sign-out.
+printf '#!/usr/bin/env bash\nif [ "$1 $2" = "auth logout" ]; then echo "gh $*" >> "$STUB_DIR/events.log"; exit 0; fi\nexec "$(dirname "$0")/gh.real" "$@"\n' > "$CUR_SB/bin/gh"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "exit 0" rc_is 0
+check "says the sign-in is still on the computer, with the command" \
+    eval 'out_has "the GitHub sign-in could not be removed from this computer." && out_has "Remove it with: gh auth logout --hostname github.com"'
+check "never says it signed out" out_hasnt "signed your GitHub account out of this computer"
+done_sb
+
+echo "87. a kept session gives the sign-out command that keeps the key, with a gh that revokes"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 -- --standalone
+check "exit 0, session kept" eval 'rc_is 0 && out_has "keeping your GitHub session" && no_event "gh auth logout"'
+check "the admin's sign-in added the key: the advice keeps the token" \
+    out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com --no-revoke"
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+check "no key added by the session: a plain sign-out is advised, which this gh revokes" \
+    eval 'out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com" && out_has "(this gh also revokes its token on GitHub)" && out_hasnt "--no-revoke"'
+done_sb
+
+echo "88. a token from GH_TOKEN: no sign-out advice that gh would refuse"
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "exit 0" rc_is 0
+check "says nothing was stored, and gives no gh auth logout" \
+    eval 'out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer." && out_hasnt "sign it out with" && no_event "gh auth logout"'
+done_sb
+
+echo "89. a key GitHub calls in use: no public request, and the reason"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=HTTP 422: Validation Failed (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)
+key is already in use" -- --standalone
+check "exit 0" rc_is 0
+check "no key request" no_event "gh issue create"
+check "says the key is in use, and where to read what to do" \
+    eval 'out_has "GitHub says this computer'"'"'s key is already in use" && out_has "A key that is in use elsewhere"'
+done_sb
+
+echo "90. RSO_KEY_REGISTRAR=false, no or off also turn the request off"
+for v in false No OFF; do
+    fresh_sandbox
+    run_bootstrap STUB_GH_DEPLOYKEY_RC=1 "RSO_KEY_REGISTRAR=$v" -- --standalone
+    check "RSO_KEY_REGISTRAR=$v: no request" eval 'rc_is 0 && no_event "gh issue" && out_has "the key registrar is off"'
+    done_sb
+done
+
+echo "91. a request gh does not name: no waiting, the admin route"
+fresh_sandbox
+run_bootstrap STUB_GH_DEPLOYKEY_RC=1 STUB_GH_ISSUE_CREATE_NOURL=1 -- --standalone
+check "exit 0, said, and no waiting" \
+    eval 'rc_is 0 && out_has "but gh did not name it." && no_event "gh issue view" && out_has "Send the public key printed above to a repository admin"'
+done_sb
 
 echo
 echo "== $PASS passed, $FAIL failed =="

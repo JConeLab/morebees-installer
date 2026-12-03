@@ -10,14 +10,18 @@ name: Register deploy key
 #
 # It acts through the "MoreBees Key Registrar" GitHub App, which holds the app
 # repository's Administration permission (adding a deploy key needs it, and
-# GitHub has nothing narrower). The App's private key and client ID are in this
-# repository's key-registrar environment, which only workflows on main can use.
-# Deploy keys an App adds are not deleted when a person's token is revoked.
+# GitHub has nothing narrower; the same permission can delete that repository).
+# The App's private key and client ID are in this repository's key-registrar
+# environment, which only workflows on main can use, so whoever can land a
+# change on main can use the App: main's review rule is what guards it. Deploy
+# keys an App adds are not deleted when a person's token is revoked.
 #
 # Anyone can open an issue on this public repository, so the issue's title,
 # body and author reach the script only as environment variables, and the
 # script checks each before using it (GitHub's "Secure use reference": use an
 # intermediate environment variable). Every action is pinned to a full commit.
+# A step that fails, runs out of time or is cancelled still gets the request an
+# answer, so the computer that asked stops waiting.
 
 on:
   issues:
@@ -36,7 +40,7 @@ jobs:
     name: Register the deploy key
     if: startsWith(github.event.issue.title, 'deploy key: ')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     environment: key-registrar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -55,6 +59,7 @@ jobs:
           permission-metadata: read
 
       - name: Register the key
+        timeout-minutes: 3
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUES_TOKEN: ${{ github.token }}
@@ -66,12 +71,16 @@ jobs:
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
         run: bash .github/scripts/register_deploy_key.sh
 
-      # Any failure above leaves the computer waiting for an answer: give it one.
+      # A failure, a time-out or a cancellation above leaves the computer waiting
+      # for an answer: give it one. The script leaves an issue that is not a
+      # request, or that has its answer already, as it is.
       - name: Answer the request when the registrar failed
-        if: failure()
+        if: failure() || cancelled()
+        timeout-minutes: 2
         env:
           ISSUES_TOKEN: ${{ github.token }}
           ISSUES_REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash .github/scripts/register_deploy_key.sh --failed
