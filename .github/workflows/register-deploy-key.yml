@@ -1,0 +1,86 @@
+name: Register deploy key
+
+# The MoreBees key registrar. A computer that the bootstrap is setting up needs
+# its own read-only SSH deploy key on the private app repository, and only an
+# admin of that repository can add one. When the person installing is not an
+# admin, the bootstrap opens an issue here titled "deploy key: <name>", with the
+# computer's public key as the body, signed in as that person. This workflow
+# adds the key when that person can read the app repository, then answers on the
+# issue, closes it and locks it (.github/scripts/register_deploy_key.sh).
+#
+# It acts through the "MoreBees Key Registrar" GitHub App, which holds the app
+# repository's Administration permission (adding a deploy key needs it, and
+# GitHub has nothing narrower; the same permission can delete that repository).
+# The App's private key and client ID are in this repository's key-registrar
+# environment, which only workflows on main can use, so whoever can land a
+# change on main can use the App: main's review rule is what guards it. Deploy
+# keys an App adds are not deleted when a person's token is revoked.
+#
+# Anyone can open an issue on this public repository, so the issue's title,
+# body and author reach the script only as environment variables, and the
+# script checks each before using it (GitHub's "Secure use reference": use an
+# intermediate environment variable). Every action is pinned to a full commit.
+# A step that fails, runs out of time or is cancelled still gets the request an
+# answer, so the computer that asked stops waiting.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: register-deploy-key-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  register:
+    name: Register the deploy key
+    if: startsWith(github.event.issue.title, 'deploy key: ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: key-registrar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get a token for the app repository
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.KEY_REGISTRAR_CLIENT_ID }}
+          private-key: ${{ secrets.KEY_REGISTRAR_PRIVATE_KEY }}
+          owner: JConeLab
+          repositories: MoReBeES
+          permission-administration: write
+          permission-metadata: read
+
+      - name: Register the key
+        timeout-minutes: 3
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }}
+          ISSUES_REPO: ${{ github.repository }}
+          TARGET_REPO: JConeLab/MoReBeES
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        run: bash .github/scripts/register_deploy_key.sh
+
+      # A failure, a time-out or a cancellation above leaves the computer waiting
+      # for an answer: give it one. The script leaves an issue that is not a
+      # request, or that has its answer already, as it is.
+      - name: Answer the request when the registrar failed
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          ISSUES_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash .github/scripts/register_deploy_key.sh --failed
