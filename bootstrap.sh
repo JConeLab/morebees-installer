@@ -18,11 +18,13 @@
 # anyone who can read the app repository (request_key_from_registrar); an
 # admin's own sign-in adds it only when the registrar gives no key that works.
 # The sign-in is removed from this computer as soon as the deploy key works
-# (standalone Pi) or after the installer (terminal). A run that reaches the end
-# with a key that does not work signs out a sign-in, this run's or a reused one,
-# unless the release this computer runs fetches over HTTPS, where updates use it
-# (finish_auth, _fetches_through_key); a run that stops earlier signs out only a
-# sign-in it created (refuse).
+# (standalone Pi), or after the installer (terminal). There, and at the end of a
+# run whose key does not work, a sign-in, this run's or a reused one, stays only
+# where the release this computer runs fetches over HTTPS, since its updates use
+# it (finish_auth, _fetches_through_key). When the key works, a release folder
+# this run's installer made is first pointed at it, and one that was there
+# before is left as it is, with the command that points it at the key. A run
+# that stops earlier signs out only a sign-in it created (refuse).
 # GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
 # out, and GitHub then deletes every deploy key that token added, so sign_out
 # keeps a token that added this computer's key, or may have, or that this run
@@ -145,7 +147,8 @@ SIGNED_OUT=0
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
 APP_DIR=""           # the checkout this run cloned or synced (new installs only)
-CUR_NEW=0            # ~/rso/current did not exist when new_install began: this run's installer made it
+CUR_NEW=0            # ~/rso/current holds a release folder this run's installer made, or moved it to (new_install)
+POINT_LINE_SHOWN=0   # _point_at_key_line has printed its command in this run
 BUILD=""             # temporary clone holding the target installer (installed Pi)
 REF=""               # the release this run installs
 ROLE=""              # terminal | standalone -- resolved by parse_role
@@ -750,6 +753,7 @@ provision_deploy_key() {
             warn "network blocks outbound ssh port 22. Nothing more is needed from an admin."
             warn "Check the key again with:"
             warn "    $rerun"
+            warn "(it also prints the public key and GitHub's steps for adding it: skip those, the key is there)"
             _log "deploy key on $APP_SLUG ($REGISTRAR_ISSUE) but not verified from here"
             return 0
         fi
@@ -836,25 +840,46 @@ finish_auth() {
     # key, while the key works: the terminal wizard can re-clone the checkout
     # over HTTPS before it builds ~/rso/current from it. Point that release at the
     # key, as _ensure_ssh_origin does for the checkout (F14), so that its updates
-    # need no GitHub session. A release folder that was there before is left alone.
+    # need no GitHub session. A release folder that was there before is left
+    # alone, and so is the session its updates use (below).
+    local err
     if [[ "$SSH_VERIFIED" == 1 && "$CUR_NEW" == 1 && -d "$CUR/.git" ]] && ! _fetches_through_key; then
-        if git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>/dev/null; then
+        if err="$(git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>&1)"; then
             info "pointed the release in ~/rso/current at this computer's deploy key (it did not fetch through it)"
             _log "origin of $CUR set to the deploy-key alias"
         else
-            warn "could not point the release in ~/rso/current at this computer's deploy key."
-            _log "could not set the origin of $CUR to the deploy-key alias"
+            err="$(printf '%s\n' "$err" | tail -n 1)"
+            warn "could not point the release in ~/rso/current at this computer's deploy key${err:+ ($err)}."
+            _log "could not set the origin of $CUR to the deploy-key alias: ${err:-no message}"
         fi
     fi
     if [[ "$SIGNED_OUT" == 1 ]]; then
         :   # already signed out, right after the key verified (standalone)
-    elif [[ "$SSH_VERIFIED" == 1 && "$SIGNIN_REACHED" == 1 ]]; then
+    elif [[ "$SSH_VERIFIED" == 1 && "$SIGNIN_REACHED" == 1 ]] && _fetches_through_key; then
         # The box now updates via its own deploy key -- drop the broad
         # personal token that was only needed for this bootstrap. F34: sign
         # out on the REUSE path too (not just when this run logged in) -- a
         # session left behind by an earlier aborted run otherwise lingers on
         # the box forever, and "whose session is it" is unknowable anyway.
         sign_out
+    elif [[ "$SSH_VERIFIED" == 1 && "$SIGNIN_REACHED" == 1 ]]; then
+        # The key works, but the release in ~/rso/current fetches over HTTPS: it
+        # was there before this run, which leaves it as it is, or pointing it at
+        # the key failed. Its updates fetch with gh's credentials, so the session
+        # they use stays, with the command that moves them to the key.
+        if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+            info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer."
+            warn "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in."
+            _point_at_key_line
+        else
+            warn "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and its"
+            warn "updates use it."
+            _point_at_key_line
+            _logout_advice "Then sign the session out with:"
+            if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
+                warn "(it added this computer's deploy key: revoking it deletes the key; README: \"Your GitHub sign-in\")"
+            fi
+        fi
     elif [[ "$SIGNIN_REACHED" == 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && _fetches_through_key; then
         # The key does not work from here yet, but this computer fetches through
         # it, never through gh's HTTPS credentials: a session, this run's or a
@@ -959,7 +984,7 @@ _closing_update_line() {
     elif [[ "$origin" != "git@$DEPLOY_ALIAS:"* ]]; then
         warn "The release in ~/rso/current does not fetch through this computer's deploy key ($origin),"
         warn "so updates inside the app need a GitHub sign-in."
-        _key_setup_line
+        if [[ "$SSH_VERIFIED" == 1 ]]; then _point_at_key_line; else _key_setup_line; fi
     else
         warn "The deploy key did not reach GitHub in this run, so updates inside the app may not work yet."
         _key_setup_line
@@ -971,6 +996,23 @@ _key_setup_line() {
     # that release has it.
     [[ -f "$CUR/scripts/setup_terminal_deploy_key.sh" ]] || return 0
     warn "Set the key up with: bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current"
+}
+
+# _point_at_key_line: for a release in ~/rso/current that fetches over HTTPS
+# while the deploy key works, the command that points it at the key, once a run.
+_point_at_key_line() {
+    [[ "$POINT_LINE_SHOWN" == 0 ]] || return 0
+    POINT_LINE_SHOWN=1
+    warn "Point it at this computer's deploy key, which works, with:"
+    warn "    git -C ~/rso/current remote set-url origin git@$DEPLOY_ALIAS:$APP_SLUG.git"
+}
+
+# _release_dir: the folder ~/rso/current resolves to when it holds a release
+# checkout, else nothing.
+_release_dir() {
+    if [[ -d "$CUR/.git" ]]; then
+        (cd "$CUR" 2>/dev/null && pwd -P) || true
+    fi
 }
 
 _installer_failed() {
@@ -2545,8 +2587,10 @@ _ensure_ssh_origin() {
 
 new_install() {
     # A Terminal PC's re-run comes here too, with ~/rso/current already there:
-    # only a release folder this run's installer makes is this run's to change.
-    if [[ ! -e "$CUR" && ! -L "$CUR" ]]; then CUR_NEW=1; fi
+    # only a release folder this run's installer makes, or points ~/rso/current
+    # at, is this run's to change (finish_auth).
+    local cur_before cur_after
+    cur_before="$(_release_dir)"
     # First: a stop for a restart must come before the sign-in and the clone.
     nvme_power_check "$@"
     ensure_prereqs
@@ -2567,6 +2611,8 @@ new_install() {
     fi
     local rc=0
     run_installer "$@" || rc=$?
+    cur_after="$(_release_dir)"
+    if [[ -n "$cur_after" && "$cur_after" != "$cur_before" ]]; then CUR_NEW=1; fi
     finish_auth
     run_end "$rc"
 }

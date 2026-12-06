@@ -65,7 +65,10 @@ The application repository is **private**. On a new computer the bootstrap:
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
-   your sign-in).
+   your sign-in). A Terminal PC's release that was already in `~/rso/current`
+   and fetches over HTTPS is left as it is, and so is the sign-in its updates
+   use: the bootstrap says so, and prints the command that points that release
+   at the key.
 5. **Hands off to the installer for this computer**, which asks for sudo and only
    for what it needs. At the end the bootstrap says plainly how the install
    ended.
@@ -354,8 +357,9 @@ command never names it.
 
 - **What it is for.** The app repository is private. The sign-in lets this
   computer clone it and get its own read-only deploy key added to the
-  repository. Once the key works, the computer updates with the key alone, and
-  the bootstrap signs you out.
+  repository. Once the key works and the release the computer runs fetches
+  through it, the computer updates with the key alone, and the bootstrap signs
+  you out.
 - **Who adds the key.** Only an admin of the app repository can add a deploy
   key, so the bootstrap asks the **MoreBees key registrar**, whoever you are: it
   opens an issue in this repository titled `deploy key: <computer name>`, with
@@ -407,12 +411,16 @@ command never names it.
   *Deploy keys*, then asks the registrar for the computer's key by hand
   ([Troubleshooting](#troubleshooting)). Keys added by older bootstraps, before
   the registrar, were all added with admins' sign-ins.
-- When the deploy key does not work yet, a sign-in, this run's or one it reused,
-  stays only if the release the computer runs fetches over HTTPS (one without
-  the deploy-key script, for example), because its updates use it; the
-  bootstrap says so and prints how to sign out later. A computer that fetches
-  through its deploy key gets nothing from a sign-in, so the bootstrap signs it
-  out either way, after the installer.
+- A sign-in, this run's or one it reused, stays only if the release the
+  computer runs fetches over HTTPS, because its updates use it: a release
+  without the deploy-key script, for example, or a Terminal PC's release that
+  was already in `~/rso/current`, which the bootstrap leaves as it is (a release
+  folder that the run's own installer made is pointed at the key once the key
+  works). The bootstrap says why the sign-in stays and prints how to sign out
+  later, and, when the key works, the command that points the release at it. A
+  computer whose release fetches through its deploy key gets nothing from a
+  sign-in, so the bootstrap signs it out after the installer, even while the key
+  does not work yet.
 
 ## Security notes
 
@@ -482,7 +490,8 @@ command never names it.
   network blocks outbound SSH on port 22; MoreBees v0.5.1 and later, on a
   standalone Pi, also try port 443 when they check for updates. Run the printed
   command later, or from a network that allows SSH to GitHub: it checks the key
-  again and asks for nothing.
+  again and opens no new key request. It also prints the public key with
+  GitHub's steps for adding it: skip those, since the key is already there.
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63

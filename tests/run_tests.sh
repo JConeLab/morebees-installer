@@ -425,6 +425,15 @@ EOF
 
 cat > "$TEMPLATES/gitwrap" <<'EOF'
 #!/usr/bin/env bash
+# STUB_SET_URL_FAILS=1: switching ~/rso/current's origin fails, as for a release
+# folder this account cannot write to.
+if [ "${STUB_SET_URL_FAILS:-0}" = 1 ]; then
+    case " $* " in
+        *"/rso/current remote set-url origin "*)
+            echo "error: could not lock config file $2/.git/config: Permission denied" >&2
+            exit 255 ;;
+    esac
+fi
 exec "$STUB_REAL_GIT" "$@"
 EOF
 
@@ -520,6 +529,19 @@ cat > "$TEMPLATES/wizard" <<'EOF'
     for a in "$@"; do echo "arg=$a"; done
 } > "$STUB_DIR/installer_call.txt"
 echo "wizard ran" >> "$STUB_DIR/events.log"
+if [ "${STUB_MAKE_LAYOUT:-0}" = 1 ]; then
+    # What the wizard's layout step leaves behind (scripts/setup_rso_layout.sh):
+    # ~/rso/current pointing at a new release folder with the checkout's origin,
+    # or STUB_LAYOUT_ORIGIN, as when the wizard re-cloned the checkout over HTTPS.
+    src="$(cd "$(dirname "$0")/../.." && pwd)"
+    rel="$HOME/rso/releases/@TAG@"
+    mkdir -p "$rel/scripts"
+    cp "$src/scripts/setup_terminal_deploy_key.sh" "$rel/scripts/"
+    git -C "$rel" init -q
+    git -C "$rel" remote add origin \
+        "${STUB_LAYOUT_ORIGIN:-$(git -C "$src" config --get remote.origin.url)}"
+    ln -sfn "$rel" "$HOME/rso/current"
+fi
 exit "${STUB_INSTALLER_RC:-0}"
 EOF
 
@@ -2705,6 +2727,8 @@ check "never says it could not register the key, or that the key is in use" \
     eval 'out_hasnt "could not register the deploy key automatically" && out_hasnt "already in use"'
 check "the command to check again names the release" \
     out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"
+check "says that command also prints the steps for adding the key, which are not needed" \
+    out_has "(it also prints the public key and GitHub's steps for adding it: skip those, the key is there)"
 check "the session leaves after the installer, revoked: the App's key does not hang on it" \
     eval 'before "installer ran" "gh auth logout --hostname github.com" && no_event "--no-revoke" && out_has "This version of gh also revoked the sign-in token on GitHub."'
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
@@ -2850,6 +2874,71 @@ check "exit 0, the key works" eval 'rc_is 0 && out_has "the key registrar added 
 check "the release folder that was there before keeps its origin" \
     eval 'test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git && out_hasnt "pointed the release in ~/rso/current"'
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
+check "the session its updates use stays, and the run says why" \
+    eval 'no_event "gh auth logout" && out_has "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and its"'
+check "the command that points that release at the key, given once" \
+    eval '[ "$(grep -cF "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" "$CUR_SB/out.txt")" = 1 ]'
+done_sb
+
+# A Terminal PC's release folder from before this run, fetching over HTTPS.
+https_release() {
+    mkdir -p "$CUR_SB/home/rso/releases/v0.4.8"
+    sgit init -q "$CUR_SB/home/rso/releases/v0.4.8"
+    sgit -C "$CUR_SB/home/rso/releases/v0.4.8" remote add origin https://github.com/JConeLab/RenAndStimPi.git
+    ln -s "$CUR_SB/home/rso/releases/v0.4.8" "$CUR_SB/home/rso/current"
+}
+
+echo "104. a Terminal PC run again and refused (status 3), whose release fetches over HTTPS with a reused sign-in, while the key works: the sign-in stays"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_REVOKES=1 STUB_INSTALLER_RC=3 -- --terminal
+check "exit 3, with a reused sign-in and a key that works" \
+    eval 'rc_is 3 && no_event "gh auth login" && out_has "the key registrar added the deploy key, and it works"'
+check "the sign-in stays: no sign-out, and gh's credential helper is still there" \
+    eval 'no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone'
+check "the release keeps its origin" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+check "says why, with the command that points the release at the key, then how to sign out without revoking" \
+    eval 'out_has "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and its" && out_has "    git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then sign the session out with: gh auth logout --hostname github.com --no-revoke"'
+check "never says it signed out" out_hasnt "signed your GitHub account out of this computer"
+done_sb
+
+echo "105. a new install whose release fetches over HTTPS, and pointing it at the key fails: the run says why, and the sign-in stays (terminal)"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git STUB_SET_URL_FAILS=1 -- --terminal
+check "exit 0, and the run says it could not point the release at the key, with git's reason" \
+    eval 'rc_is 0 && out_has "could not point the release in ~/rso/current at this computer'"'"'s deploy key (error: could not lock config file"'
+check "the release keeps its origin" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+check "the sign-in stays, with the command that points the release at the key, given once" \
+    eval 'no_event "gh auth logout" && out_has "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and its" && [ "$(grep -cF "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" "$CUR_SB/out.txt")" = 1 ]'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git STUB_SET_URL_FAILS=1 -- --standalone
+check "standalone: signed out before the installer, as always, and the end gives the command that points the release at the key" \
+    eval 'rc_is 0 && before "gh auth logout" "installer ran" && out_has "could not point the release in ~/rso/current" && out_has "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_hasnt "Set the key up with:"'
+done_sb
+
+echo "106. a Terminal PC whose ~/rso/current pointed at a folder that is gone: the release the wizard makes is this run's, and is pointed at the key"
+fresh_sandbox
+mkdir -p "$CUR_SB/home/rso"
+ln -s "$CUR_SB/home/rso/releases/gone" "$CUR_SB/home/rso/current"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git -- --terminal
+check "exit 0, and the new release is pointed at the key" \
+    eval 'rc_is 0 && out_has "pointed the release in ~/rso/current at this computer'"'"'s deploy key (it did not fetch through it)" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+check "signed out after the wizard, since it updates with its own deploy key" \
+    eval 'before "wizard ran" "gh auth logout" && out_has "(it updates with its own deploy key)" && out_has "Future updates arrive inside the app."'
+done_sb
+
+echo "107. a token from GH_TOKEN, and a Terminal PC's release that fetches over HTTPS while the key works: nothing to sign out, and the command that points the release at the key"
+fresh_sandbox
+https_release
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "exit 0, no sign-out, and says the token was not stored" \
+    eval 'rc_is 0 && no_event "gh auth logout" && out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer."'
+check "says its updates need a sign-in, with the command that points it at the key, and no sign-out advice" \
+    eval 'out_has "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in." && out_has "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_hasnt "sign the session out with"'
 done_sb
 
 echo
