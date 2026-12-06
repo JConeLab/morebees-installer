@@ -30,8 +30,11 @@
 # key too. The key is added read-only, with the title
 # "MoreBees <name> read-only (<date>, <author>, installer issue #<n>)".
 #
-# The log names only the issue's number, the validated name, the key's
-# fingerprint and the outcome: no token, and nothing else from the issue.
+# This script's own lines in the run's log name only the issue's number, the
+# validated name, the key's fingerprint and the outcome: no token, and nothing
+# else from the issue. GitHub also prints each step's environment in that log:
+# the issue's title, body and author as they were sent (all public in the issue
+# already), and the tokens masked.
 #
 # Only an issue whose title is exactly "deploy key: <name>", as the bootstrap
 # writes it, is a request. The workflow's filter (startsWith) ignores letter case

@@ -19,9 +19,12 @@ name: Register deploy key
 # Anyone can open an issue on this public repository, so the issue's title,
 # body and author reach the script only as environment variables, and the
 # script checks each before using it (GitHub's "Secure use reference": use an
-# intermediate environment variable). Every action is pinned to a full commit.
-# A step that fails, runs out of time or is cancelled still gets the request an
-# answer, so the computer that asked stops waiting.
+# intermediate environment variable); GitHub still prints that environment in
+# the run's log. Every action is pinned to a full commit. A step that fails, runs
+# out of time or is cancelled after the checkout still gets the request an
+# answer, so the computer that asked stops waiting. The answer comes from the
+# checked-out script, so when the checkout itself fails, nothing answers, and
+# the computer gives up after its 5-minute wait.
 
 on:
   issues:
