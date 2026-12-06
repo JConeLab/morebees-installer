@@ -57,9 +57,11 @@ jobs:
       # A workflow file GitHub cannot load fails every run of it, and nothing
       # on the pull request says so. Pinned, and checked against the SHA-256
       # that the release publishes. actionlint also runs ShellCheck on every
-      # run: block, with the ShellCheck installed above.
+      # run: block, with the ShellCheck installed above. It installs after an
+      # earlier gate failed too, so that its gate still runs then.
       - name: Install actionlint 1.7.12
         id: actionlint
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL -o actionlint.tar.gz \

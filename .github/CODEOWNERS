@@ -1,7 +1,8 @@
-# Every change to this repository needs an approving review from one of the
-# app repository's admins, other than the change's author: this repository
-# holds the key registrar's GitHub App key, which can administer the app
-# repository, and the bootstrap that every computer runs. The "Protect main"
-# ruleset's "Require review from Code Owners" enforces it. When the app
-# repository's admins change, change this list with them.
+# The app repository's admins own every path here: this repository holds the
+# key registrar's GitHub App key, which can administer the app repository, and
+# the bootstrap that every computer runs. GitHub asks them to review every pull
+# request. Once the "Protect main" ruleset requires a code owner's review
+# (planned for 14 December 2026, when the current delivery is finished), every
+# change needs an approving review from one of them other than its author.
+# When the app repository's admins change, change this list with them.
 * @zepaulojr1 @alfarhana25 @Corticomics @Jsanson1
