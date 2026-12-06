@@ -17,14 +17,14 @@
 # a workflow in this repository, adds the key through the lab's GitHub App for
 # anyone who can read the app repository (request_key_from_registrar); an
 # admin's own sign-in adds it only when the registrar gives no key that works.
-# The sign-in is removed from this computer as
-# soon as the deploy key works (standalone Pi) or after the installer
-# (terminal). When the key does not work, the sign-in stays only while the
-# release this computer runs fetches over HTTPS, where updates use it
-# (_fetches_through_key). GitHub CLI 2.106.0 and later also revoke the token on
-# GitHub when they sign out, and GitHub then deletes every deploy key that token
-# added, so sign_out keeps a token that added this computer's key, or that this
-# run did not create. Older gh leaves the token valid on GitHub. Revoking "GitHub
+# The sign-in is removed from this computer as soon as the deploy key works
+# (standalone Pi) or after the installer (terminal). When the key does not work,
+# a sign-in, this run's or a reused one, stays only while the release this
+# computer runs fetches over HTTPS, where updates use it (_fetches_through_key).
+# GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
+# out, and GitHub then deletes every deploy key that token added, so sign_out
+# keeps a token that added this computer's key, or may have, or that this run
+# did not create. Older gh leaves the token valid on GitHub. Revoking "GitHub
 # CLI" at https://github.com/settings/applications revokes every gh sign-in of
 # the account at once, and deletes every deploy key they added, so the messages
 # never suggest it without saying so (_revoke_warning).
@@ -136,7 +136,7 @@ SSH_VERIFIED=0       # the deploy key reached the app repository in this run
 KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself (an admin's)
 REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
 REGISTRAR_REASON=""  # why that request closed: completed (the key is on the app repository), not_planned, or unknown
-REGISTRAR_EARLIER=0  # that request came from an earlier run on this computer, for the same key
+KEY_ADD_UNCERTAIN=0  # this run's session tried to add the key and failed without a refusal from GitHub (it may exist)
 SIGNED_OUT=0
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
@@ -415,11 +415,12 @@ _gh_revokes_on_logout() {
 }
 
 # _keep_token: signing out must not revoke the token on GitHub, because it added
-# this computer's deploy key (an admin's sign-in), or because this run did not
-# create it and it may have added keys before. A key the key registrar added
-# belongs to the lab's GitHub App, so a token this run created can go then.
+# this computer's deploy key (an admin's sign-in), or may have (an add that failed
+# without GitHub's refusal), or because this run did not create it and it may
+# have added keys before. A key the key registrar added belongs to the lab's
+# GitHub App, so a token this run created can go then.
 _keep_token() {
-    [[ "$KEY_ADDED_BY_SESSION" == 1 || "$DID_LOGIN" != 1 ]]
+    [[ "$KEY_ADDED_BY_SESSION" == 1 || "$KEY_ADD_UNCERTAIN" == 1 || "$DID_LOGIN" != 1 ]]
 }
 
 # _revoke_warning: GitHub's page for revoking gh's access revokes every gh
@@ -482,7 +483,7 @@ sign_out() {
         _log "sign-out failed: gh auth status still answers"
         return 0
     fi
-    if [[ "$SSH_VERIFIED" == 1 ]]; then
+    if [[ "$SSH_VERIFIED" == 1 ]] && _fetches_through_key; then
         info "signed your GitHub account out of this computer (it updates with its own deploy key)."
     else
         info "signed your GitHub account out of this computer."
@@ -497,7 +498,12 @@ sign_out() {
         _revoke_warning
     fi
     if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
-        warn "That sign-in added this computer's deploy key: revoking it also deletes the key (README: \"Your GitHub sign-in\")."
+        warn "That sign-in added this computer's deploy key, so revoking it deletes the key, and GitHub"
+        warn "itself revokes a sign-in after a year without use: replace the key with one the key"
+        warn "registrar adds (README of $KEY_REGISTRAR_REPO: \"Your GitHub sign-in\")."
+    elif [[ "$keep" == 1 && "$KEY_ADD_UNCERTAIN" == 1 ]]; then
+        info "(adding the key with that sign-in failed without GitHub refusing it, so the key may exist:"
+        info "it signed out without revoking the sign-in)"
     elif [[ "$keep" == 1 ]]; then
         info "(this run did not create that sign-in, so it signed out without revoking it)"
     fi
@@ -617,66 +623,25 @@ _secs_words() {  # _secs_words <seconds>: "5 minutes", "1 minute", "45 seconds" 
     fi
 }
 
-# The key requests on this computer that the registrar answered "completed" (the
-# key is on the app repository), one per line: "<the public key's base64 part>
-# completed <the request's URL>". A later run with the same key takes that answer
-# instead of opening another public request: where outbound port 22 is blocked,
-# the key cannot be checked from here, and every run would ask again.
-_key_requests_file() { printf '%s/key-requests\n' "$(_state_dir)"; }
-
-# _key_blob <public key file>: the key's base64 part.
-_key_blob() { awk 'NF >= 2 { print $2; exit }' "$1" 2>/dev/null || true; }
-
-# _earlier_request <blob>: the URL of a request answered "completed" for this
-# key in an earlier run; status 1 when there is none.
-_earlier_request() {
-    local file line
-    file="$(_key_requests_file)"
-    [[ -n "$1" && -f "$file" ]] || return 1
-    line="$(grep -F -- "$1 completed " "$file" | tail -n 1 || true)"
-    [[ -n "$line" ]] || return 1
-    printf '%s\n' "${line##* }"
-}
-
-# _remember_request <blob> <url>: record a request answered "completed".
-_remember_request() {
-    local file
-    file="$(_key_requests_file)"
-    [[ -n "$1" && -n "$2" ]] || return 0
-    mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
-    printf '%s completed %s\n' "$1" "$2" >> "$file" 2>/dev/null || true
-}
-
 # request_key_from_registrar <public key file>: ask the key registrar
 # (.github/workflows/register-deploy-key.yml in $KEY_REGISTRAR_REPO) to add this
 # computer's deploy key. It opens an issue titled "deploy key: <name>" with the
 # public key as its body, with this run's GitHub session, and waits until the
 # registrar answers by closing it. The registrar adds the key, read-only, when
 # the issue's author can read the app repository, which github_signin checked.
-# Returns 0 when the request closed, or was answered "completed" for this key in
-# an earlier run (the caller then checks the key; REGISTRAR_REASON says whether
-# the key is on the app repository), 1 when the registrar is off, the request
-# could not be opened, or no answer came in time.
+# Returns 0 when the request closed (the caller then checks the key;
+# REGISTRAR_REASON says whether the key is on the app repository), 1 when the
+# registrar is off, the request could not be opened, or no answer came in time.
 request_key_from_registrar() {
     local pub="$1" name out url num state wait_for="$REGISTRAR_WAIT" poll="$REGISTRAR_POLL"
-    local start next_note blob earlier
+    local start next_note
     REGISTRAR_ISSUE=""
     REGISTRAR_REASON=""
-    REGISTRAR_EARLIER=0
     case "$(printf '%s' "$KEY_REGISTRAR" | tr '[:upper:]' '[:lower:]')" in
         0|false|no|off)
             info "the key registrar is off (RSO_KEY_REGISTRAR=$KEY_REGISTRAR)."
             return 1 ;;
     esac
-    blob="$(_key_blob "$pub")"
-    if earlier="$(_earlier_request "$blob")"; then
-        REGISTRAR_ISSUE="$earlier"
-        REGISTRAR_REASON=completed
-        REGISTRAR_EARLIER=1
-        info "the key registrar registered this computer's key in an earlier run: $earlier"
-        _log "key registered by an earlier request ($earlier); no new request"
-        return 0
-    fi
     [[ "$wait_for" =~ ^[0-9]+$ ]] || wait_for=300
     if ! [[ "$poll" =~ ^[0-9]*\.?[0-9]+$ ]] || [[ "$poll" =~ ^[0.]+$ ]]; then poll=5; fi
     name="$(_registrar_name)"
@@ -707,13 +672,13 @@ request_key_from_registrar() {
             # The close reason tells a registered key (completed) from a refusal
             # or a failure (not_planned). gh 2.23's --json has no stateReason,
             # so it comes from the REST API, which any gh reaches with gh api.
+            # On an HTTP error gh prints the error's body instead: anything but
+            # the two answers counts as unknown.
             REGISTRAR_REASON="$(gh api "repos/$KEY_REGISTRAR_REPO/issues/$num" --jq .state_reason \
                 </dev/null 2>/dev/null || true)"
+            case "$REGISTRAR_REASON" in completed|not_planned) ;; *) REGISTRAR_REASON="" ;; esac
             info "the registrar answered (the request is closed); checking the key…"
             _log "key request answered after $((SECONDS - start)) s (${REGISTRAR_REASON:-reason unknown})"
-            if [[ "$REGISTRAR_REASON" == completed ]]; then
-                _remember_request "$blob" "$url"
-            fi
             return 0
         fi
         if (( SECONDS - start >= wait_for )); then
@@ -778,10 +743,6 @@ provision_deploy_key() {
             warn "the key registrar registered this computer's key ($REGISTRAR_ISSUE), but it does"
             warn "not work from here yet: GitHub may need a minute more to accept a new key, or this"
             warn "network blocks outbound ssh port 22. Nothing more is needed from an admin."
-            if [[ "$REGISTRAR_EARLIER" == 1 ]]; then
-                warn "(If that key has been removed from $APP_SLUG since, delete"
-                warn "$(_key_requests_file) and run this again: the next run asks anew.)"
-            fi
             warn "Check the key again with:"
             warn "    $rerun"
             _log "deploy key on $APP_SLUG ($REGISTRAR_ISSUE) but not verified from here"
@@ -815,6 +776,13 @@ provision_deploy_key() {
             fi
             return 0
         fi
+        # GitHub's own refusal (an HTTP 4xx: no admin rights, a key in use) means
+        # the key was not added. Any other failure, a lost reply or a 5xx, may
+        # have left a key on this session's token: sign_out keeps the token then.
+        if [[ "$add_err" != *"HTTP 4"[0-9][0-9]* ]]; then
+            KEY_ADD_UNCERTAIN=1
+            _log "deploy-key add failed without a refusal from GitHub: $(printf '%s\n' "$add_err" | tail -n 1)"
+        fi
     fi
 
     warn "could not register the deploy key automatically."
@@ -826,7 +794,7 @@ provision_deploy_key() {
         warn "repository or an account, and then it needs replacing: see \"A key that is in use"
         warn "elsewhere\" in the README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
     elif [[ "$answered" == 1 && "$REGISTRAR_REASON" == not_planned ]]; then
-        warn "The key registrar did not add the key: its answer at $REGISTRAR_ISSUE says why."
+        warn "The key registrar did not confirm the key: its answer at $REGISTRAR_ISSUE says why."
         warn "Once that is sorted, or a repository admin has added the public key printed above, re-run:"
     elif [[ "$answered" == 1 ]]; then
         warn "The key registrar answered at $REGISTRAR_ISSUE, but the key does not work from"
@@ -854,6 +822,15 @@ _fetches_through_key() {
 }
 
 finish_auth() {
+    # A new install whose release folder fetches over HTTPS while the key works:
+    # the terminal wizard can re-clone the checkout over HTTPS before it builds
+    # ~/rso/current from it. Point that release at the key, as _ensure_ssh_origin
+    # does for the checkout (F14), so that its updates need no GitHub session.
+    if [[ "$SSH_VERIFIED" == 1 && -n "$APP_DIR" && -d "$CUR/.git" ]] && ! _fetches_through_key; then
+        info "pointing the release in ~/rso/current at this computer's deploy key (it fetched over HTTPS)"
+        git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>/dev/null || true
+        _log "origin of $CUR set to the deploy-key alias"
+    fi
     if [[ "$SIGNED_OUT" == 1 ]]; then
         :   # already signed out, right after the key verified (standalone)
     elif [[ "$SSH_VERIFIED" == 1 && "$SIGNIN_REACHED" == 1 ]]; then
@@ -863,18 +840,19 @@ finish_auth() {
         # session left behind by an earlier aborted run otherwise lingers on
         # the box forever, and "whose session is it" is unknowable anyway.
         sign_out
-    elif [[ "$DID_LOGIN" == 1 ]] && _fetches_through_key; then
+    elif [[ "$SIGNIN_REACHED" == 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && _fetches_through_key; then
         # The key does not work from here yet, but this computer fetches through
-        # it, never through gh's HTTPS credentials: the session would only sit
-        # on the computer, so it goes.
+        # it, never through gh's HTTPS credentials: a session, this run's or a
+        # reused one, would only sit on the computer, so it goes (a reused one
+        # without revoking it: _keep_token).
         info "the deploy key does not work from here yet, but this computer fetches through it, not"
-        info "through your GitHub session, so the session does not stay."
+        info "through a GitHub session, so the session does not stay."
         sign_out
     elif [[ "$DID_LOGIN" == 1 ]]; then
         warn "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it."
         _logout_advice "When you no longer need it, sign it out with:"
         if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
-            warn "(it added this computer's deploy key, and revoking it also deletes that key)"
+            warn "(it added this computer's deploy key: revoking it deletes the key; README: \"Your GitHub sign-in\")"
         fi
     elif [[ "$SIGNIN_REACHED" == 1 ]]; then
         if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then

@@ -399,15 +399,20 @@ command never names it.
   does: revoking that sign-in, or the whole *GitHub CLI* authorization above,
   deletes the key, and the computer stops updating until it has a key again. So
   the bootstrap signs out without revoking (`gh auth logout --no-revoke`) when
-  your sign-in added the key itself, or when it reused a sign-in that this run
-  did not create, and says so. Keys added by older bootstraps, before the
-  registrar, were all added with admins' sign-ins.
-- When the deploy key does not work yet, the sign-in stays only if the release
-  the computer runs fetches over HTTPS (one without the deploy-key script, for
-  example), because its updates use it; the bootstrap says so and prints how to
-  sign out later. A computer that fetches through its deploy key gets nothing
-  from the sign-in, so the bootstrap signs it out either way, after the
-  installer.
+  your sign-in added the key itself, or may have (an add that failed without
+  GitHub refusing it), or when it reused a sign-in that this run did not create,
+  and says so. That only means the bootstrap does not revoke it: GitHub itself
+  revokes a sign-in after a year without use, so replace such a key with one the
+  registrar adds. An admin deletes it under the app repository's *Settings*,
+  *Deploy keys*, then asks the registrar for the computer's key by hand
+  ([Troubleshooting](#troubleshooting)). Keys added by older bootstraps, before
+  the registrar, were all added with admins' sign-ins.
+- When the deploy key does not work yet, a sign-in, this run's or one it reused,
+  stays only if the release the computer runs fetches over HTTPS (one without
+  the deploy-key script, for example), because its updates use it; the
+  bootstrap says so and prints how to sign out later. A computer that fetches
+  through its deploy key gets nothing from a sign-in, so the bootstrap signs it
+  out either way, after the installer.
 
 ## Security notes
 
@@ -474,20 +479,25 @@ command never names it.
   from an admin. GitHub may need a minute more to accept a new key, or the
   network blocks outbound SSH on port 22; MoreBees v0.5.1 and later, on a
   standalone Pi, also try port 443 when they check for updates. Run the printed
-  command later, or from a network that allows SSH to GitHub. The bootstrap
-  remembers the answer in `~/.local/state/morebees/key-requests`, so running it
-  again opens no new request for the same key; if that key has been removed from
-  the app repository since, delete that file first.
+  command later, or from a network that allows SSH to GitHub. Running the
+  bootstrap again opens a new request, which the registrar answers "Already
+  registered" (or "Registered", if the key has been removed since).
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63
   letters, digits, `.`, `_` and `-`; the registrar leaves any other title
   unanswered), with the computer's public key as the only line of its body:
-  `cat ~/.ssh/rso_deploy_ed25519.pub` on that computer prints it. Paste only the
-  `.pub` line: a private key pasted by mistake is public at once, in the issue
-  and in its run's log, so ask an admin to delete both, and give the computer a
-  new key (below). When the issue closes with "Registered", run on the computer
+  `cat ~/.ssh/rso_deploy_ed25519.pub` on that computer prints it. When the issue
+  closes with "Registered", run on the computer
   `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current`.
+- **A private key pasted into a request by mistake** (the file without `.pub`):
+  it is public at once, in the issue and in its run's log, so treat it as lost.
+  Give the computer a new key (below), and have an admin of the app repository
+  check its *Settings*, *Deploy keys*: if the old key is there (an earlier
+  request for it can still add it), delete it. Then delete the run's log (its
+  page, *Delete all logs*; anyone who can write here can), and ask an
+  organization owner to delete the issue: deleting issues is off in this
+  organization until an owner turns it on.
 - **A key that is in use elsewhere** (the registrar answers "already in use", or
   the bootstrap says so): GitHub lets a public key be used only once, and this
   one is on another repository or an account. Give the computer a new key: on

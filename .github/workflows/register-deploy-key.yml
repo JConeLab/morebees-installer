@@ -2,11 +2,11 @@ name: Register deploy key
 
 # The MoreBees key registrar. A computer that the bootstrap is setting up needs
 # its own read-only SSH deploy key on the private app repository, and only an
-# admin of that repository can add one. When the person installing is not an
-# admin, the bootstrap opens an issue here titled "deploy key: <name>", with the
-# computer's public key as the body, signed in as that person. This workflow
-# adds the key when that person can read the app repository, then answers on the
-# issue, closes it and locks it (.github/scripts/register_deploy_key.sh).
+# admin of that repository can add one. For every computer, whoever installs it
+# (admins included), the bootstrap opens an issue here titled "deploy key:
+# <name>", with the computer's public key as the body, signed in as that person.
+# This workflow adds the key when that person can read the app repository, then
+# answers on the issue, closes it and locks it (.github/scripts/register_deploy_key.sh).
 #
 # It acts through the "MoreBees Key Registrar" GitHub App, which holds the app
 # repository's Administration permission (adding a deploy key needs it, and

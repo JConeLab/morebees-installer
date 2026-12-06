@@ -163,7 +163,8 @@ case "$1 ${2:-}" in
         # The request's close reason, read through the REST API once it closes:
         # completed when the registrar approved (the key is on the app
         # repository), not_planned when it refused. STUB_REGISTRAR_REASON
-        # overrides it, and STUB_REGISTRAR_REASON=error makes the call fail.
+        # overrides it; STUB_REGISTRAR_REASON=error fails as gh does on an HTTP
+        # error, with the error's JSON body on stdout.
         if [ "$*" != "api repos/$(cat "$STUB_DIR/issue_repo" 2>/dev/null)/issues/42 --jq .state_reason" ]; then
             echo "stub gh: unexpected arguments: $*" >&2; exit 1
         fi
@@ -171,7 +172,10 @@ case "$1 ${2:-}" in
         if [ -z "$r" ]; then
             case "${STUB_REGISTRAR:-approve}" in approve) r=completed ;; refuse) r=not_planned ;; *) r=null ;; esac
         fi
-        if [ "$r" = error ]; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
+        if [ "$r" = error ]; then
+            echo '{"message":"API rate limit exceeded","documentation_url":"https://docs.github.com/rest"}'
+            echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+        fi
         echo "$r"
         exit 0 ;;
     *) exit 0 ;;
@@ -494,12 +498,14 @@ if [ "${STUB_CUT_OUTPUT:-0}" = 1 ]; then
 fi
 if [ "${STUB_MAKE_LAYOUT:-0}" = 1 ]; then
     # What phase 70 leaves behind: ~/rso/current with the checkout's origin and
-    # scripts, as its copy of the checkout has them.
+    # scripts, as its copy of the checkout has them. STUB_LAYOUT_ORIGIN gives it
+    # another origin, as a Terminal PC's wizard does when it re-clones over HTTPS.
     rel="$HOME/rso/releases/@TAG@"
     mkdir -p "$rel/scripts"
     cp "$RSO_INSTALL_DIR/scripts/setup_terminal_deploy_key.sh" "$rel/scripts/"
     git -C "$rel" init -q
-    git -C "$rel" remote add origin "$(git -C "$RSO_INSTALL_DIR" config --get remote.origin.url)"
+    git -C "$rel" remote add origin \
+        "${STUB_LAYOUT_ORIGIN:-$(git -C "$RSO_INSTALL_DIR" config --get remote.origin.url)}"
     ln -sfn "$rel" "$HOME/rso/current"
 fi
 exit "${STUB_INSTALLER_RC:-0}"
@@ -2345,7 +2351,7 @@ check "read the close reason, which says the registrar refused" \
     event "gh api repos/JConeLab/morebees-installer/issues/42 --jq .state_reason"
 check "so the admin's own sign-in was tried" event "gh repo deploy-key"
 check "points to the answer, which says why" \
-    out_has "The key registrar did not add the key: its answer at https://github.com/JConeLab/morebees-installer/issues/42 says why."
+    out_has "The key registrar did not confirm the key: its answer at https://github.com/JConeLab/morebees-installer/issues/42 says why."
 check "the session leaves after the installer, no update promise" \
     eval 'out_has "so the session does not stay." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
 done_sb
@@ -2386,7 +2392,7 @@ check "signed out with --no-revoke" event "gh auth logout --hostname github.com 
 check "the token stays valid on GitHub, and revoking gh's access there deletes keys: said" \
     eval 'out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it on its own." && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"'
 check "and revoking it would delete the key: said" \
-    out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
+    out_has "That sign-in added this computer's deploy key, so revoking it deletes the key, and GitHub"
 done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 RSO_KEY_REGISTRAR=0 -- --standalone
@@ -2394,7 +2400,7 @@ check "the registrar off: no request, and the admin's own sign-in adds the key" 
     eval 'no_event "gh issue create" && event "gh repo deploy-key"'
 check "a gh without --no-revoke: a plain sign-out" \
     eval 'event "gh auth logout --hostname github.com" && no_event "--no-revoke"'
-check "... and the same warning" out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
+check "... and the same warning" out_has "That sign-in added this computer's deploy key, so revoking it deletes the key, and GitHub"
 done_sb
 
 echo "71. a gh that revokes on sign-out: a sign-in this run did not create is not revoked"
@@ -2596,7 +2602,7 @@ check "the App's token: the app repository only, with two permissions" \
     eval 'grep -q "^          repositories: MoReBeES$" "$WF" && grep -q "^          permission-administration: write$" "$WF" && grep -q "^          permission-metadata: read$" "$WF" && test "$(grep -c "permission-" "$WF")" = 2'
 check "the request is answered when a step fails, runs out of time or is cancelled" \
     eval 'grep -q "^        if: failure() || cancelled()$" "$WF" && grep -q "^        timeout-minutes: 3$" "$WF" && grep -A 9 "if: failure() || cancelled()" "$WF" | grep -qF "ISSUE_TITLE: \${{ github.event.issue.title }}"'
-check "every path in the repository has code owners, whose review the ruleset requires" \
+check "every path in the repository has code owners" \
     grep -qE '^\* +@[A-Za-z0-9-]+' "$HERE/.github/CODEOWNERS"
 
 # --- 85 to 91: the key registrar: sign-out and the request's edge cases ----------
@@ -2628,15 +2634,15 @@ check "says the sign-in is still on the computer, with the command" \
 check "never says it signed out" out_hasnt "signed your GitHub account out of this computer"
 done_sb
 
-echo "87. a key that does not work yet, on a Pi that fetches through it: the session leaves, and a key it added stays"
+echo "87. a key that does not work yet, on a Pi that fetches through it: the session leaves, never revoking a token that added the key"
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "exit 0, the session leaves after the installer" \
     eval 'rc_is 0 && out_hasnt "keeping your GitHub session" && before "installer ran" "gh auth logout"'
 check "the admin's sign-in added the key: signed out with --no-revoke only, so the key stays" \
     eval 'event "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
-check "and says that revoking that sign-in deletes the key" \
-    out_has "That sign-in added this computer's deploy key: revoking it also deletes the key"
+check "and says that revoking that sign-in deletes the key, as GitHub does after a year unused" \
+    eval 'out_has "That sign-in added this computer'"'"'s deploy key, so revoking it deletes the key, and GitHub" && out_has "itself revokes a sign-in after a year without use: replace the key with one the key"'
 done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 STUB_REGISTRAR=none -- --standalone
@@ -2699,44 +2705,37 @@ check "never says it could not register the key, or that the key is in use" \
     eval 'out_hasnt "could not register the deploy key automatically" && out_hasnt "already in use"'
 check "the command to check again names the release" \
     out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"
-check "the answer is remembered for this key" \
-    grep -qxF "AAAA completed https://github.com/JConeLab/morebees-installer/issues/42" "$CUR_SB/home/.local/state/morebees/key-requests"
 check "the session leaves after the installer, revoked: the App's key does not hang on it" \
     eval 'before "installer ran" "gh auth logout --hostname github.com" && no_event "--no-revoke" && out_has "This version of gh also revoked the sign-in token on GitHub."'
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
 done_sb
 
-echo "93. a key the registrar registered in an earlier run: no second public request"
-fresh_sandbox
-mkdir -p "$CUR_SB/home/.ssh" "$CUR_SB/home/.local/state/morebees"
-: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
-echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
-echo "AAAA completed https://github.com/JConeLab/morebees-installer/issues/7" > "$CUR_SB/home/.local/state/morebees/key-requests"
-run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 -- --standalone
-check "exit 0" rc_is 0
-check "no new request, and nothing to wait for" eval 'no_event "gh issue create" && no_event "gh issue view"'
-check "names the earlier request" \
-    out_has "the key registrar registered this computer's key in an earlier run: https://github.com/JConeLab/morebees-installer/issues/7"
-check "checked the key again, and did not try the person's own sign-in" \
-    eval 'test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2 && no_event "gh repo deploy-key"'
-check "says how to ask again if that key has been removed since" \
-    eval 'out_has "(If that key has been removed from JConeLab/RenAndStimPi since, delete" && out_has "/.local/state/morebees/key-requests and run this again: the next run asks anew.)"'
-done_sb
-fresh_sandbox
-mkdir -p "$CUR_SB/home/.local/state/morebees"
-echo "BBBB completed https://github.com/JConeLab/morebees-installer/issues/7" > "$CUR_SB/home/.local/state/morebees/key-requests"
-run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
-check "an answer for another key does not count: one new request" \
-    eval 'rc_is 0 && test "$(grep -c "^gh issue create " "$CUR_SB/events.log")" = 1'
-done_sb
+echo "93. an add with the person's own sign-in that fails without GitHub refusing it: the token is not revoked"
+for err in 'Post "https://api.github.com/repos/JConeLab/RenAndStimPi/keys": EOF' \
+           'HTTP 502: Bad Gateway (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)'; do
+    fresh_sandbox
+    run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=$err" \
+        RSO_KEY_REGISTRAR=0 -- --standalone
+    check "${err%% *}: exit 0, and signed out with --no-revoke only" \
+        eval 'rc_is 0 && event "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
+    check "${err%% *}: says why the sign-in was not revoked" \
+        out_has "(adding the key with that sign-in failed without GitHub refusing it, so the key may exist:"
+    done_sb
+done
 
 echo "94. a close reason that cannot be read: the person's own sign-in is tried, as before"
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 STUB_REGISTRAR=approve STUB_REGISTRAR_REASON=error -- --standalone
 check "exit 0" rc_is 0
 check "the person's own sign-in was tried after the answer" before "gh api repos/" "gh repo deploy-key"
-check "nothing remembered" test ! -e "$CUR_SB/home/.local/state/morebees/key-requests"
-check "the log says the reason is unknown" eval 'grep -qF "(reason unknown)" "$(the_log)"'
+check "the log says the reason is unknown, not the error's text" \
+    eval 'grep -qF "(reason unknown)" "$(the_log)" && ! grep -qF "rate limit" "$(the_log)"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 STUB_REGISTRAR=approve STUB_REGISTRAR_REASON=error \
+    STUB_GH_DEPLOYKEY_RC=1 -- --standalone
+check "and when that add fails too: names the answer, and both possible causes" \
+    eval 'rc_is 0 && out_has "The key registrar answered at https://github.com/JConeLab/morebees-installer/issues/42, but the key does not work from" && out_has "here yet: its answer there says why, or this network blocks outbound ssh port 22."'
 done_sb
 
 echo "95. a release without the key script fetches over HTTPS: the session stays, with the advice"
@@ -2775,6 +2774,64 @@ done_sb
 echo "97. CI: the actionlint gate also runs after another gate failed"
 check "the actionlint install step runs unless the job was cancelled" \
     eval 'grep -A2 -F "name: Install actionlint 1.7.12" "$HERE/.github/workflows/ci.yml" | grep -qF "if: \${{ !cancelled() }}"'
+check "the gate runs unless the job was cancelled, once actionlint is installed" \
+    grep -qF "if: \${{ !cancelled() && steps.actionlint.outcome == 'success' }}" "$HERE/.github/workflows/ci.yml"
+
+echo "98. a release folder that fetches over HTTPS, and a key that does not work: the session stays"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git \
+    STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "exit 0, the session stays, and says why" \
+    eval 'rc_is 0 && out_has "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it." && no_event "gh auth logout"'
+check "the release's origin is left as it was" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+done_sb
+
+echo "99. a key file and no release folder, and the key does not work: the session leaves"
+fresh_sandbox
+run_bootstrap STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "no ~/rso/current: the checkout this run made decides" test ! -e "$CUR_SB/home/rso/current"
+check "exit 0, signed out after the installer" \
+    eval 'rc_is 0 && out_has "so the session does not stay." && before "installer ran" "gh auth logout"'
+done_sb
+
+echo "100. a new install whose release folder fetches over HTTPS while the key works: pointed at the key"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git -- --standalone
+check "exit 0, and says so" \
+    eval 'rc_is 0 && out_has "pointing the release in ~/rso/current at this computer'"'"'s deploy key (it fetched over HTTPS)"'
+check "the release now fetches through the key" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"
+check "updates arrive inside the app" out_has "Future updates arrive inside the app."
+done_sb
+
+echo "101. a reused sign-in, and a key that does not work on a Pi that fetches through it: signed out, not revoked"
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "exit 0, no new sign-in" eval 'rc_is 0 && no_event "gh auth login"'
+check "the reused sign-in leaves after the installer, with --no-revoke only" \
+    eval 'before "installer ran" "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
+check "says why it was not revoked, and leaves no session behind" \
+    eval 'out_has "this run did not create that sign-in, so it signed out without revoking it" && out_hasnt "a reused GitHub session is still signed in"'
+done_sb
+
+echo "102. an installed Pi whose release fetches over HTTPS, though its key works: no claim that it updates with the key"
+installed_sandbox v0.4.9 no
+add_release v0.5.0-rc.2 no
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin https://github.com/JConeLab/RenAndStimPi.git
+# A key file that works, which origin does not use: the run reaches GitHub through it.
+mkdir -p "$CUR_SB/home/.ssh"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
+run_bootstrap RSO_GIT_REF=v0.5.0-rc.2 -- --standalone
+check "exit 3 at the card, after a sign-in" eval 'rc_is 3 && out_has "Reinstalling it needs a release" && event "gh auth login"'
+check "signed out, with no claim that it updates with its own deploy key" \
+    eval 'out_has "signed your GitHub account out of this computer." && out_hasnt "(it updates with its own deploy key)"'
+check "the installed release is left as it was" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+done_sb
 
 echo
 echo "== $PASS passed, $FAIL failed =="

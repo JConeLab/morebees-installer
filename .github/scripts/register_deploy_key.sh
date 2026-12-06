@@ -3,9 +3,8 @@
 # for to the private app repository, when the person who asked can read that
 # repository. .github/workflows/register-deploy-key.yml runs it for every issue
 # opened with a title that starts "deploy key: ". The bootstrap opens those
-# issues itself (request_key_from_registrar in bootstrap.sh), signed in as the
-# person installing the computer, when that person is not an admin of the app
-# repository.
+# issues itself (request_key_from_registrar in bootstrap.sh) for every computer,
+# signed in as the person installing it, admins included.
 #
 # Usage:
 #   register_deploy_key.sh            answer the issue: register the key, or say why not
@@ -42,10 +41,10 @@
 # a person's question titled "Deploy key: ..." for example, is left alone: no
 # answer, no close, no lock.
 #
-# Exit status: 0 when the issue has its answer, and is closed and locked (the
-# key registered, already there, or refused), or is not a request; 1 when
-# something failed first, and the workflow's last step then answers with
-# --failed; 2 for a wrong argument.
+# Exit status: 0 when the issue has its answer and is closed (the key registered,
+# already there, or refused), and locked unless the lock failed, which the log
+# says; 0 too when it is not a request; 1 when something failed first, and the
+# workflow's last step then answers with --failed; 2 for a wrong argument.
 set -Eeuo pipefail
 
 # The permission levels that can read the repository: GitHub's legacy levels
