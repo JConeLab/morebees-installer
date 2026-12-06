@@ -1,0 +1,7 @@
+# Every change to this repository needs an approving review from one of the
+# app repository's admins, other than the change's author: this repository
+# holds the key registrar's GitHub App key, which can administer the app
+# repository, and the bootstrap that every computer runs. The "Protect main"
+# ruleset's "Require review from Code Owners" enforces it. When the app
+# repository's admins change, change this list with them.
+* @zepaulojr1 @alfarhana25 @Corticomics @Jsanson1

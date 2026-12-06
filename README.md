@@ -57,11 +57,11 @@ The application repository is **private**. On a new computer the bootstrap:
 3. **Clones the latest release** and **provisions unattended updates**: it
    generates a read-only
    [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
-   scoped to the app repository and gets it added there. With an admin's sign-in
-   it adds the key itself. With anyone else's it asks the **MoreBees key
+   scoped to the app repository and gets it added there by the **MoreBees key
    registrar**, which adds it within about a minute when your account can read
-   the app repository; this opens a public issue in this repository (see
-   [Your GitHub sign-in](#your-github-sign-in)).
+   the app repository. This opens a public issue in this repository (see
+   [Your GitHub sign-in](#your-github-sign-in)). Only when the registrar gives
+   no key that works does an admin's own sign-in add it.
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
@@ -311,7 +311,7 @@ Environment variables (put them before `bash` in the install line, or before
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
 | `GH_TOKEN` | pre-issued token for fully headless installs | none (browser device flow) |
 | `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b); passed to the installer on `sudo`'s command line | unset |
-| `RSO_KEY_REGISTRAR` | `0` never asks the key registrar: without an admin's sign-in, the public key is printed for an admin to add, as before | `1` |
+| `RSO_KEY_REGISTRAR` | `0` (or `false`, `no`, `off`) never asks the key registrar: an admin's sign-in adds the key itself, and anyone else gets the public key printed for an admin to add | `1` |
 | `RSO_KEY_REGISTRAR_REPO` | the repository (owner/name) the key request goes to, for testing the registrar in a copy of this repository | `JConeLab/morebees-installer` |
 
 ## How a run ends
@@ -356,16 +356,18 @@ command never names it.
   computer clone it and get its own read-only deploy key added to the
   repository. Once the key works, the computer updates with the key alone, and
   the bootstrap signs you out.
-- **Who adds the key.** Only an admin of the app repository can add a deploy key.
-  With an admin's sign-in, the bootstrap adds it itself. With anyone else's, it
-  asks the **MoreBees key registrar**: it opens an issue in this repository
-  titled `deploy key: <computer name>`, with the computer's public key as its
-  body, and waits up to five minutes for the answer. A workflow here
+- **Who adds the key.** Only an admin of the app repository can add a deploy
+  key, so the bootstrap asks the **MoreBees key registrar**, whoever you are: it
+  opens an issue in this repository titled `deploy key: <computer name>`, with
+  the computer's public key as its body, and waits up to five minutes for the
+  answer. A workflow here
   ([`register-deploy-key.yml`](.github/workflows/register-deploy-key.yml)) adds
   the key, read-only, when your account can read the app repository, then
   answers on the issue, closes it and locks it. It acts through a GitHub App that
   the lab owns, so no person's admin rights are lent out, and the key does not
-  depend on your sign-in afterwards. `RSO_KEY_REGISTRAR=0` turns the request off.
+  depend on your sign-in afterwards. Only when the registrar gives no key that
+  works does the bootstrap add the key with your own sign-in, which works for an
+  admin. `RSO_KEY_REGISTRAR=0` turns the request off.
 - **What the request shows.** This repository is public, so anyone can read the
   issue: your GitHub name, the computer's name (its host name, without the
   domain) and its public key, and the registrar's answer, which says whether
@@ -392,11 +394,13 @@ command never names it.
   everywhere you signed in with it, not only on this computer.
 - **Revoking a token deletes every deploy key that token added.** A key the
   registrar added belongs to the lab's GitHub App, so revoking your sign-in does
-  not touch it. A key an admin's sign-in added does: revoking that sign-in, or
-  the whole *GitHub CLI* authorization above, deletes the key, and the computer
-  stops updating until it has a key again. So the bootstrap signs out without
-  revoking (`gh auth logout --no-revoke`) when your sign-in added the key itself,
-  or when it reused a sign-in that this run did not create, and says so.
+  not touch it. A key an admin's sign-in added (when the registrar gave none)
+  does: revoking that sign-in, or the whole *GitHub CLI* authorization above,
+  deletes the key, and the computer stops updating until it has a key again. So
+  the bootstrap signs out without revoking (`gh auth logout --no-revoke`) when
+  your sign-in added the key itself, or when it reused a sign-in that this run
+  did not create, and says so. Keys added by older bootstraps, before the
+  registrar, were all added with admins' sign-ins.
 - When the deploy key could not be added or verified, the session is kept so
   that the computer stays updatable, and the bootstrap says so; revoke it on the
   same page when you no longer need it, keeping in mind the point above.
@@ -448,8 +452,9 @@ command never names it.
 - **"this GitHub account cannot access ..."**: your account lacks read access to
   the private app repository; ask an admin to invite you. The session that was
   used stays signed in, and the bootstrap prints how to remove it.
-- **"could not register the deploy key automatically"**: neither your sign-in
-  (adding deploy keys needs admin rights) nor the key registrar added the key.
+- **"could not register the deploy key automatically"**: neither the key
+  registrar nor your own sign-in (adding deploy keys needs admin rights) added
+  the key.
   When the bootstrap opened a key request, it names it: the registrar's answer
   there says why, for example an account that cannot read the app repository.
   A request is usually answered within a minute; once it closes with
@@ -511,9 +516,10 @@ stand-in `curl` and a stand-in bootstrap. The key registrar's script runs there
 too, against a stand-in `gh api` and a real key from `ssh-keygen`, and its
 workflow file is checked for its trigger, permissions and pinned actions. Every
 shell file must be clean under ShellCheck 0.11.0:
-`shellcheck *.sh scripts/*.sh tests/*.sh .github/scripts/*.sh`.
-`.github/workflows/ci.yml` runs both on every pull request and on every push to
-`main`.
+`shellcheck *.sh scripts/*.sh tests/*.sh .github/scripts/*.sh`, and every
+workflow file under actionlint 1.7.12: `actionlint`.
+`.github/workflows/ci.yml` runs all three on every pull request and on every
+push to `main`.
 
 ### The key registrar
 
@@ -531,9 +537,12 @@ needs:
   whole `.pem`) and the variable `KEY_REGISTRAR_CLIENT_ID` (the App's client ID).
 
 Whoever can land a change on `main` can use the App, so `main`'s review rule
-guards the App as much as it guards what every computer installs. In the
-environment's settings, leave "Allow administrators to bypass configured
-protection rules" off, so that an admin cannot use it from another branch.
+guards the App as much as it guards what every computer installs: a pull
+request needs an approving review from a code owner other than its author, and
+`.github/CODEOWNERS` names the app repository's admins for every path. When
+those admins change, change the file with them. In the environment's settings,
+leave "Allow administrators to bypass configured protection rules" off, so that
+an admin cannot use it from another branch.
 
 To rotate the App's key: generate a new private key on the App's settings page,
 replace the secret, then delete the old key there. Keys the App added stay when

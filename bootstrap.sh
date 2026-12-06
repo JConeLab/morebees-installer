@@ -13,10 +13,11 @@
 # PRIVATE, so on a new computer this script first signs you in to GitHub with
 # your own account (a one-time browser device code, no tokens to paste), clones
 # the latest release, provisions a read-only DEPLOY KEY for unattended updates,
-# and hands off to the installer for this computer. An admin's sign-in adds the
-# key itself; anyone else's asks the MoreBees key registrar, a workflow in this
-# repository that adds it through the lab's GitHub App
-# (request_key_from_registrar). The sign-in is removed from this computer as
+# and hands off to the installer for this computer. The MoreBees key registrar,
+# a workflow in this repository, adds the key through the lab's GitHub App for
+# anyone who can read the app repository (request_key_from_registrar); an
+# admin's own sign-in adds it only when the registrar gives no key that works.
+# The sign-in is removed from this computer as
 # soon as the deploy key works (standalone Pi) or after the installer
 # (terminal). GitHub CLI 2.106.0 and later also revoke the token on GitHub when
 # they sign out, and GitHub then deletes every deploy key that token added, so
@@ -92,7 +93,7 @@ APP_SLUG="${RSO_APP_REPO:-JConeLab/RenAndStimPi}"
 DEPLOY_ALIAS="github-rso"                     # scripts/setup_terminal_deploy_key.sh
 DEPLOY_KEY="$HOME/.ssh/rso_deploy_ed25519"
 # The key registrar (.github/workflows/register-deploy-key.yml in this repository)
-# adds a computer's deploy key when the person installing is not an admin.
+# adds every computer's deploy key; an admin's own sign-in is the fallback.
 KEY_REGISTRAR="${RSO_KEY_REGISTRAR:-1}"
 KEY_REGISTRAR_REPO="${RSO_KEY_REGISTRAR_REPO:-JConeLab/morebees-installer}"
 REGISTRAR_WAIT="${MB_REGISTRAR_WAIT:-300}"
@@ -661,9 +662,11 @@ provision_deploy_key() {
     BOOTSTRAP_STEP="deploy-key"
     # Give the box its own least-privilege, read-only SSH deploy key so updates
     # never depend on a person's account -- equally true for a standalone Pi,
-    # whose in-app update pill runs `git ls-remote` against origin. An admin's
-    # sign-in registers it here; anyone else's asks the key registrar
-    # (request_key_from_registrar); when neither works, the public key is
+    # whose in-app update pill runs `git ls-remote` against origin. The key
+    # registrar adds it for anyone who can read the app repository, admins
+    # included, so the key never depends on a person's token
+    # (request_key_from_registrar). When the registrar gives no key that works,
+    # an admin's own sign-in adds it; when that fails too, the public key is
     # printed for an admin to add. --repo names the checkout whose origin the
     # setup script switches to the key (every release since v0.2.5 takes it).
     local repo_dir="$1"
@@ -685,57 +688,55 @@ provision_deploy_key() {
         return 0
     fi
 
-    # Pass 1 generated the key but GitHub does not know it yet -- register it.
+    # Pass 1 generated the key but GitHub does not know it yet: the key
+    # registrar adds it.
+    local answered=0
+    if [[ -f "$pub" ]] && request_key_from_registrar "$pub"; then
+        answered=1
+        if bash "$setup" --repo "$repo_dir"; then
+            SSH_VERIFIED=1
+            ok "the key registrar added the deploy key, and it works"
+            _log "deploy key added by the key registrar ($REGISTRAR_ISSUE) and verified"
+            return 0
+        fi
+    fi
+
+    # No key that works from the registrar: an admin's own sign-in can add it.
     # gh's error, when it fails, tells a key that is in use already from a
     # sign-in that may not add keys.
     local add_err=""
-    if [[ -f "$pub" ]] && add_err="$(gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
-            --title "MoreBees $(hostname) read-only ($(date +%F))" 2>&1 >/dev/null)"; then
-        # The key now hangs on this session's token: sign_out keeps the token.
-        KEY_ADDED_BY_SESSION=1
-        ok "deploy key registered on $APP_SLUG"
-        # Guard the verify pass: an unguarded failure here (key-propagation
-        # delay beyond the setup script's retry budget, or outbound ssh :22
-        # blocked) used to abort the whole bootstrap BEFORE the wizard ran,
-        # with the key already registered. Degrade to the kept-session path
-        # instead -- finish_auth explains it.
-        if bash "$setup" --repo "$repo_dir"; then
-            SSH_VERIFIED=1
-            _log "deploy key registered and verified"
-        else
-            warn "deploy key registered but not verified yet (GitHub propagation delay,"
-            warn "or this network blocks outbound ssh port 22). Continuing; verify later with:"
-            warn "    $rerun"
-        fi
-        return 0
-    fi
-
-    # Not an admin of the app repository: the key registrar can add the key.
-    # A key GitHub calls in use is on the app repository already (then this
-    # network may block ssh) or on another repository or an account: the
-    # registrar would get the same answer, so it is not asked.
-    local answered=0 in_use=0
-    if [[ "$add_err" == *"already in use"* ]]; then
-        in_use=1
-        warn "GitHub says this computer's key is already in use: it is on $APP_SLUG already,"
-        warn "or on another repository or an account. If it is on $APP_SLUG, it does not work"
-        warn "from here: this network may block outbound ssh port 22."
-    elif [[ -f "$pub" ]]; then
-        info "your sign-in could not add the deploy key to $APP_SLUG (adding one needs admin rights)."
-        if request_key_from_registrar "$pub"; then
-            answered=1
+    if [[ -f "$pub" ]]; then
+        info "adding the key with your own sign-in instead (that needs admin rights on $APP_SLUG)…"
+        if add_err="$(gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
+                --title "MoreBees $(hostname) read-only ($(date +%F))" 2>&1 >/dev/null)"; then
+            # The key now hangs on this session's token: sign_out keeps the token.
+            KEY_ADDED_BY_SESSION=1
+            ok "deploy key registered on $APP_SLUG with your sign-in"
+            # Guard the verify pass: an unguarded failure here (key-propagation
+            # delay beyond the setup script's retry budget, or outbound ssh :22
+            # blocked) used to abort the whole bootstrap BEFORE the wizard ran,
+            # with the key already registered. Degrade to the kept-session path
+            # instead -- finish_auth explains it.
             if bash "$setup" --repo "$repo_dir"; then
                 SSH_VERIFIED=1
-                ok "the key registrar added the deploy key, and it works"
-                _log "deploy key added by the key registrar ($REGISTRAR_ISSUE) and verified"
-                return 0
+                _log "deploy key registered with this run's sign-in and verified"
+            else
+                warn "deploy key registered but not verified yet (GitHub propagation delay,"
+                warn "or this network blocks outbound ssh port 22). Continuing; verify later with:"
+                warn "    $rerun"
             fi
+            return 0
         fi
     fi
+
     warn "could not register the deploy key automatically."
-    if [[ "$in_use" == 1 ]]; then
-        warn "A key in use elsewhere needs replacing: see \"A key that is in use elsewhere\" in the"
-        warn "README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
+    if [[ "$add_err" == *"already in use"* ]]; then
+        # On the app repository already (the registrar's answer, or an earlier
+        # run's) but not working from here, or on another repository or account.
+        warn "GitHub says this computer's key is already in use: on $APP_SLUG already, where it"
+        warn "does not work from here (this network may block outbound ssh port 22), or on another"
+        warn "repository or an account, and then it needs replacing: see \"A key that is in use"
+        warn "elsewhere\" in the README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
     elif [[ "$answered" == 1 ]]; then
         warn "The key registrar answered at $REGISTRAR_ISSUE, but the key does not work from"
         warn "here yet: its answer there says why, or this network blocks outbound ssh port 22."
