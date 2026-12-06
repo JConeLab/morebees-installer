@@ -309,7 +309,7 @@ Environment variables (put them before `bash` in the install line, or before
 |---|---|---|
 | `RSO_APP_REPO` | app repository slug | `JConeLab/RenAndStimPi` |
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
-| `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository: a classic token with `repo` scope does both; a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write* | none (browser device flow) |
+| `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository. A classic token needs the scopes `repo` and `read:org` (without `read:org`, gh before 2.40, including Raspberry Pi OS Bookworm's 2.23, calls it not signed in); a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write* | none (browser device flow) |
 | `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b); passed to the installer on `sudo`'s command line | unset |
 | `RSO_KEY_REGISTRAR` | `0` (or `false`, `no`, `off`) never asks the key registrar: an admin's sign-in adds the key itself, and anyone else gets the public key printed for an admin to add | `1` |
 | `RSO_KEY_REGISTRAR_REPO` | the repository (owner/name) the key request goes to, for testing the registrar in a copy of this repository | `JConeLab/morebees-installer` |
@@ -465,7 +465,9 @@ command never names it.
   used stays signed in, and the bootstrap prints how to remove it.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
-  the key.
+  the key. When adding it with your own sign-in failed without GitHub refusing
+  it, the bootstrap says so: the key may be there anyway, tied to your sign-in
+  (see [Your GitHub sign-in](#your-github-sign-in)).
   When the bootstrap opened a key request, it names it: the registrar's answer
   there says why, for example an account that cannot read the app repository.
   A request is usually answered within a minute; once it closes with
@@ -479,9 +481,8 @@ command never names it.
   from an admin. GitHub may need a minute more to accept a new key, or the
   network blocks outbound SSH on port 22; MoreBees v0.5.1 and later, on a
   standalone Pi, also try port 443 when they check for updates. Run the printed
-  command later, or from a network that allows SSH to GitHub. Running the
-  bootstrap again opens a new request, which the registrar answers "Already
-  registered" (or "Registered", if the key has been removed since).
+  command later, or from a network that allows SSH to GitHub: it checks the key
+  again and asks for nothing.
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63
@@ -493,11 +494,12 @@ command never names it.
 - **A private key pasted into a request by mistake** (the file without `.pub`):
   it is public at once, in the issue and in its run's log, so treat it as lost.
   Give the computer a new key (below), and have an admin of the app repository
-  check its *Settings*, *Deploy keys*: if the old key is there (an earlier
-  request for it can still add it), delete it. Then delete the run's log (its
-  page, *Delete all logs*; anyone who can write here can), and ask an
-  organization owner to delete the issue: deleting issues is off in this
-  organization until an owner turns it on.
+  check its *Settings*, *Deploy keys*: if the old key is there, delete it. An
+  earlier request for the same key can still add it while its run is queued or
+  running: cancel that run in this repository's *Actions* tab, or wait for it to
+  end, then check again. Then delete the run's log (its page, *Delete all logs*;
+  anyone who can write here can), and ask an organization owner to delete the
+  issue: deleting issues is off in this organization until an owner turns it on.
 - **A key that is in use elsewhere** (the registrar answers "already in use", or
   the bootstrap says so): GitHub lets a public key be used only once, and this
   one is on another repository or an account. Give the computer a new key: on

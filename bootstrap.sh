@@ -18,9 +18,11 @@
 # anyone who can read the app repository (request_key_from_registrar); an
 # admin's own sign-in adds it only when the registrar gives no key that works.
 # The sign-in is removed from this computer as soon as the deploy key works
-# (standalone Pi) or after the installer (terminal). When the key does not work,
-# a sign-in, this run's or a reused one, stays only while the release this
-# computer runs fetches over HTTPS, where updates use it (_fetches_through_key).
+# (standalone Pi) or after the installer (terminal). A run that reaches the end
+# with a key that does not work signs out a sign-in, this run's or a reused one,
+# unless the release this computer runs fetches over HTTPS, where updates use it
+# (finish_auth, _fetches_through_key); a run that stops earlier signs out only a
+# sign-in it created (refuse).
 # GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
 # out, and GitHub then deletes every deploy key that token added, so sign_out
 # keeps a token that added this computer's key, or may have, or that this run
@@ -56,7 +58,9 @@
 #                  a reinstall on an installed Pi takes release tags only
 #   GH_TOKEN       pre-issued token for fully headless installs (skips the
 #                  browser step; needs read access to the app repo, and the
-#                  right to open issues in the key registrar's repository)
+#                  right to open issues in the key registrar's repository; a
+#                  classic token needs the repo and read:org scopes, without
+#                  which gh before 2.40 calls it not signed in)
 #   RSO_KEY_REGISTRAR       0: never ask the key registrar (default 1)
 #   RSO_KEY_REGISTRAR_REPO  where the key requests go (default
 #                           JConeLab/morebees-installer)
@@ -141,6 +145,7 @@ SIGNED_OUT=0
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
 APP_DIR=""           # the checkout this run cloned or synced (new installs only)
+CUR_NEW=0            # ~/rso/current did not exist when new_install began: this run's installer made it
 BUILD=""             # temporary clone holding the target installer (installed Pi)
 REF=""               # the release this run installs
 ROLE=""              # terminal | standalone -- resolved by parse_role
@@ -786,6 +791,11 @@ provision_deploy_key() {
     fi
 
     warn "could not register the deploy key automatically."
+    if [[ "$KEY_ADD_UNCERTAIN" == 1 ]]; then
+        warn "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on"
+        warn "$APP_SLUG already, tied to your sign-in: if it is there, replace it with one the key"
+        warn "registrar adds (README of $KEY_REGISTRAR_REPO: \"Your GitHub sign-in\")."
+    fi
     if [[ "$add_err" == *"already in use"* ]]; then
         # On the app repository already (the registrar's answer, or an earlier
         # run's) but not working from here, or on another repository or account.
@@ -822,14 +832,19 @@ _fetches_through_key() {
 }
 
 finish_auth() {
-    # A new install whose release folder fetches over HTTPS while the key works:
-    # the terminal wizard can re-clone the checkout over HTTPS before it builds
-    # ~/rso/current from it. Point that release at the key, as _ensure_ssh_origin
-    # does for the checkout (F14), so that its updates need no GitHub session.
-    if [[ "$SSH_VERIFIED" == 1 && -n "$APP_DIR" && -d "$CUR/.git" ]] && ! _fetches_through_key; then
-        info "pointing the release in ~/rso/current at this computer's deploy key (it fetched over HTTPS)"
-        git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>/dev/null || true
-        _log "origin of $CUR set to the deploy-key alias"
+    # A release folder this run's installer made that does not fetch through the
+    # key, while the key works: the terminal wizard can re-clone the checkout
+    # over HTTPS before it builds ~/rso/current from it. Point that release at the
+    # key, as _ensure_ssh_origin does for the checkout (F14), so that its updates
+    # need no GitHub session. A release folder that was there before is left alone.
+    if [[ "$SSH_VERIFIED" == 1 && "$CUR_NEW" == 1 && -d "$CUR/.git" ]] && ! _fetches_through_key; then
+        if git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>/dev/null; then
+            info "pointed the release in ~/rso/current at this computer's deploy key (it did not fetch through it)"
+            _log "origin of $CUR set to the deploy-key alias"
+        else
+            warn "could not point the release in ~/rso/current at this computer's deploy key."
+            _log "could not set the origin of $CUR to the deploy-key alias"
+        fi
     fi
     if [[ "$SIGNED_OUT" == 1 ]]; then
         :   # already signed out, right after the key verified (standalone)
@@ -2529,6 +2544,9 @@ _ensure_ssh_origin() {
 }
 
 new_install() {
+    # A Terminal PC's re-run comes here too, with ~/rso/current already there:
+    # only a release folder this run's installer makes is this run's to change.
+    if [[ ! -e "$CUR" && ! -L "$CUR" ]]; then CUR_NEW=1; fi
     # First: a stop for a restart must come before the sign-in and the clone.
     nvme_power_check "$@"
     ensure_prereqs

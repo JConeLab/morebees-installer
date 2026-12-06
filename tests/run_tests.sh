@@ -2710,16 +2710,24 @@ check "the session leaves after the installer, revoked: the App's key does not h
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
 done_sb
 
-echo "93. an add with the person's own sign-in that fails without GitHub refusing it: the token is not revoked"
-for err in 'Post "https://api.github.com/repos/JConeLab/RenAndStimPi/keys": EOF' \
-           'HTTP 502: Bad Gateway (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)'; do
+echo "93. an add with the person's own sign-in that fails without GitHub refusing it: the key may exist, so the token is not revoked"
+for run in 'EOF|1' '502|1' 'EOF|0'; do
+    case "${run%|*}" in
+        EOF) err='Post "https://api.github.com/repos/JConeLab/RenAndStimPi/keys": EOF' ;;
+        502) err='HTTP 502: Bad Gateway (https://api.github.com/repos/JConeLab/RenAndStimPi/keys)' ;;
+    esac
+    revokes="${run#*|}"
     fresh_sandbox
-    run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=$err" \
+    run_bootstrap STUB_MAKE_LAYOUT=1 "STUB_GH_REVOKES=$revokes" STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=$err" \
         RSO_KEY_REGISTRAR=0 -- --standalone
-    check "${err%% *}: exit 0, and signed out with --no-revoke only" \
-        eval 'rc_is 0 && event "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
-    check "${err%% *}: says why the sign-in was not revoked" \
-        out_has "(adding the key with that sign-in failed without GitHub refusing it, so the key may exist:"
+    check "${run%|*}, gh revokes=$revokes: exit 0, and says the key may be there, tied to the sign-in" \
+        eval 'rc_is 0 && out_has "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on" && out_has "JConeLab/RenAndStimPi already, tied to your sign-in: if it is there, replace it with one the key"'
+    if [ "$revokes" = 1 ]; then
+        check "${run%|*}: signed out with --no-revoke only" \
+            eval 'event "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
+        check "${run%|*}: says why the sign-in was not revoked" \
+            out_has "(adding the key with that sign-in failed without GitHub refusing it, so the key may exist:"
+    fi
     done_sb
 done
 
@@ -2799,7 +2807,7 @@ echo "100. a new install whose release folder fetches over HTTPS while the key w
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git -- --standalone
 check "exit 0, and says so" \
-    eval 'rc_is 0 && out_has "pointing the release in ~/rso/current at this computer'"'"'s deploy key (it fetched over HTTPS)"'
+    eval 'rc_is 0 && out_has "pointed the release in ~/rso/current at this computer'"'"'s deploy key (it did not fetch through it)"'
 check "the release now fetches through the key" \
     test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"
 check "updates arrive inside the app" out_has "Future updates arrive inside the app."
@@ -2829,8 +2837,19 @@ run_bootstrap RSO_GIT_REF=v0.5.0-rc.2 -- --standalone
 check "exit 3 at the card, after a sign-in" eval 'rc_is 3 && out_has "Reinstalling it needs a release" && event "gh auth login"'
 check "signed out, with no claim that it updates with its own deploy key" \
     eval 'out_has "signed your GitHub account out of this computer." && out_hasnt "(it updates with its own deploy key)"'
-check "the installed release is left as it was" \
-    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+done_sb
+
+echo "103. a Terminal PC run again, whose release folder fetches over HTTPS while the key works: that folder is left alone"
+fresh_sandbox
+mkdir -p "$CUR_SB/home/rso/releases/v0.4.8"
+sgit init -q "$CUR_SB/home/rso/releases/v0.4.8"
+sgit -C "$CUR_SB/home/rso/releases/v0.4.8" remote add origin https://github.com/JConeLab/RenAndStimPi.git
+ln -s "$CUR_SB/home/rso/releases/v0.4.8" "$CUR_SB/home/rso/current"
+run_bootstrap -- --terminal
+check "exit 0, the key works" eval 'rc_is 0 && out_has "the key registrar added the deploy key, and it works"'
+check "the release folder that was there before keeps its origin" \
+    eval 'test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git && out_hasnt "pointed the release in ~/rso/current"'
+check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
 done_sb
 
 echo
