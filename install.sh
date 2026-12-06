@@ -22,8 +22,8 @@
 # Test seam: MB_TTY, the terminal (/dev/tty), as in bootstrap.sh.
 set -Eeuo pipefail
 
-MB_PIN_COMMIT="6592da81f5670443fe7348fa0b600b6b7cb97721"
-MB_PIN_SHA256="bbc10e74c126a60658d7c17b96a6fd4c1a84e923cb922ddc0f22f8c2d91c601d"
+MB_PIN_COMMIT="0faa3385c814d56595aa8877b37a3b7de7ef7308"
+MB_PIN_SHA256="2a4d6965a57294c7726ca786f44a43d5f0798ca4ccffddb08ee11f29359c7e25"
 
 MB_TMP=""
 
