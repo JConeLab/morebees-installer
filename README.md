@@ -335,9 +335,16 @@ stops before the installer runs, and says what it means:
 The closing line "Future updates arrive inside the app" appears only when it is
 true: the deploy key reached GitHub during the run, and the app runs from
 `~/rso/current`, which fetches through that key. Otherwise the closing lines say
-which, and give the command that sets the key up for `~/rso/current`. The
-installers remove `~/projects/RenAndStimPi` once the release works, so the
-command never names it.
+which, and give a command for `~/rso/current`: the one that points the release
+at the key when the key works, or when the run has already said to point it once
+the key works, and otherwise the one that sets the key up. A run gives the first
+one only once, so a computer whose sign-in stays gets it with that message,
+before the closing lines. Both change nothing until GitHub accepts the key, with
+one exception: the set-up command for a release older than MoreBees v0.5.1,
+whose script has no `--verify-first` and points the release at the key before it
+checks the key (see the troubleshooting entry for "registered ..., but it does
+not work from here yet"). The installers remove `~/projects/RenAndStimPi` once
+the release works, so the commands never name it.
 
 ## Logs
 
@@ -415,12 +422,12 @@ command never names it.
   computer runs fetches over HTTPS, because its updates use it: a release
   without the deploy-key script, for example, or a Terminal PC's release that
   was already in `~/rso/current`, which the bootstrap leaves as it is (a release
-  folder that the run's own installer made is pointed at the key once the key
-  works). The bootstrap says why the sign-in stays and prints how to sign out
-  later, and, when the key works, the command that points the release at it. A
-  computer whose release fetches through its deploy key gets nothing from a
-  sign-in, so the bootstrap signs it out after the installer, even while the key
-  does not work yet.
+  folder that a new install made is pointed at the key once the key works). The
+  bootstrap says why the sign-in stays and prints the command that points the
+  release at the key, which changes nothing until GitHub accepts the key, then
+  how to sign out. A computer whose release fetches through its deploy key gets
+  nothing from a sign-in, so the bootstrap signs it out, at the latest after the
+  installer, even while the key does not work yet.
 
 ## Security notes
 
@@ -490,8 +497,15 @@ command never names it.
   network blocks outbound SSH on port 22; MoreBees v0.5.1 and later, on a
   standalone Pi, also try port 443 when they check for updates. Run the printed
   command later, or from a network that allows SSH to GitHub: it checks the key
-  again and opens no new key request. It also prints the public key with
-  GitHub's steps for adding it: skip those, since the key is already there.
+  again and opens no new key request. From MoreBees v0.5.1 it ends in
+  `--verify-first`: the release's script then checks the key first, also over
+  GitHub's SSH on port 443 where port 22 is blocked, and changes nothing until
+  GitHub accepts it. An older release's script also prints the public key with
+  GitHub's steps for adding it (skip those: the key is there), and points the
+  release at the key before it checks it, so a release that fetched over HTTPS
+  stops updating if the check then fails. Run that one only where SSH to GitHub
+  works, or put the release back with
+  `git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git`.
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63
