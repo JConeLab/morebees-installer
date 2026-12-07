@@ -24,8 +24,9 @@
 # it (finish_auth, _release_not_on_key, _fetches_through_key). When the key
 # works, a release folder that a new install's installer made is first pointed
 # at it; one that was there before is left as it is, and the run prints the
-# command that points it at the key (_point_at_key_line). A run that stops
-# earlier signs out only a sign-in it created (refuse).
+# command that points it at the key (_point_at_key_line). A sign-in stored
+# beside a token in GH_TOKEN or GITHUB_TOKEN counts as a reused one. A run that
+# stops earlier signs out only a sign-in it created (refuse).
 # GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
 # out, and GitHub then deletes every deploy key that token added, so sign_out
 # keeps a token that added this computer's key, or may have, or that this run
@@ -472,15 +473,68 @@ _key_tied_warning() {
     fi
 }
 
+# _stored_signin: a sign-in is stored on this computer, apart from any token in
+# GH_TOKEN or GITHUB_TOKEN (which gh's commands use instead while it is set).
+_stored_signin() {
+    env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com >/dev/null 2>&1
+}
+
+# _env_token_note: a token from GH_TOKEN or GITHUB_TOKEN is never stored here,
+# and stays valid where it was made: say so, and what deletes a key it added.
+_env_token_note() {
+    info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; this run stored nothing on this computer."
+    info "That token stays valid on GitHub until you revoke it where it was made"
+    info "(a personal access token: https://github.com/settings/tokens)."
+    _key_tied_warning
+}
+
+# _env_logout_advice <lead>: how to sign out the sign-in stored here while a token
+# is in GH_TOKEN or GITHUB_TOKEN, keeping its token valid on GitHub.
+_env_logout_advice() {
+    if _gh_revokes_on_logout; then
+        warn "$1 env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com --no-revoke"
+        warn "(--no-revoke keeps its token valid on GitHub: revoking it would delete any deploy key it added)"
+    else
+        warn "$1 env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"
+        warn "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it on its own)"
+        _revoke_warning
+    fi
+}
+
+# _env_signout_stored: sign out the sign-in stored on this computer, with the
+# token in GH_TOKEN or GITHUB_TOKEN out of the way (gh refuses to log out while
+# one is set), and without revoking it: this run did not create it (F34).
+_env_signout_stored() {
+    local revokes=0
+    if _gh_revokes_on_logout; then revokes=1; fi
+    if [[ "$revokes" == 1 ]]; then
+        env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
+    else
+        env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 || true
+    fi
+    if _stored_signin; then
+        warn "the GitHub session stored on this computer could not be removed."
+        _env_logout_advice "Remove it with:"
+        _log "sign-out of the sign-in stored beside GH_TOKEN failed"
+        return 0
+    fi
+    info "signed out the GitHub session stored on this computer too, without revoking it (this run did not create it)."
+    if [[ "$revokes" == 0 ]]; then
+        info "Its token stays valid on GitHub, unused, until GitHub revokes it on its own."
+        _revoke_warning
+    fi
+    _log "signed out the sign-in stored beside GH_TOKEN, without revoking it"
+}
+
 sign_out() {
     SIGNED_OUT=1
     if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
-        # gh refuses to log out a token that comes from the environment.
+        # gh refuses to log out a token that comes from the environment, and this
+        # run stored nothing. A sign-in stored here beside that token is a reused
+        # one, which goes too, without revoking it (F34).
+        if _stored_signin; then _env_signout_stored; fi
         _remove_gh_git_helpers
-        info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer to sign out."
-        info "That token stays valid on GitHub until you revoke it where it was made"
-        info "(a personal access token: https://github.com/settings/tokens)."
-        _key_tied_warning
+        _env_token_note
         return 0
     fi
     local revokes=0 keep=0 not_revoked=0
@@ -763,10 +817,8 @@ provision_deploy_key() {
             warn "network blocks outbound ssh port 22. Nothing more is needed from an admin."
             warn "Check the key again with:"
             warn "    $rerun"
-            if [[ "$rerun" != *--verify-first* ]]; then
-                warn "(it also prints the public key with GitHub's steps for adding it: skip those, the key is there)"
-                _rerun_caution "$rerun"
-            fi
+            warn "(if it prints steps for adding the key, skip them: the key is there)"
+            _rerun_caution "$rerun"
             _log "deploy key on $APP_SLUG ($REGISTRAR_ISSUE) but not verified from here"
             return 0
         fi
@@ -856,6 +908,12 @@ _release_not_on_key() {
     [[ -d "$CUR/.git" && "$(_origin_url "$CUR")" != "git@$DEPLOY_ALIAS:"* ]]
 }
 
+# _nothing_fetches: no release checkout at ~/rso/current and no checkout from
+# this run, so a GitHub session serves nothing here.
+_nothing_fetches() {
+    [[ ! -d "$CUR/.git" ]] && ! [[ -n "$APP_DIR" && -d "$APP_DIR/.git" ]]
+}
+
 finish_auth() {
     # A release folder this run's installer made that does not fetch through the
     # key, while the key works: the terminal wizard can re-clone the checkout
@@ -863,7 +921,7 @@ finish_auth() {
     # key, as _ensure_ssh_origin does for the checkout (F14), so that its updates
     # need no GitHub session. A release folder that was there before is left
     # alone, and so is the session its updates use (below).
-    local err reason line stored=0 whose="your"
+    local err reason line whose="your"
     if [[ "$SSH_VERIFIED" == 1 && "$CUR_NEW" == 1 ]] && _release_not_on_key; then
         if err="$(git -C "$CUR" remote set-url origin "git@$DEPLOY_ALIAS:$APP_SLUG.git" 2>&1)"; then
             info "pointed the release in ~/rso/current at this computer's deploy key (it did not fetch through it)"
@@ -898,25 +956,18 @@ finish_auth() {
         # credentials, so the sign-in they use stays, with the command that moves
         # them to the key.
         if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
-            # Nothing of this run's is stored. gh's credential-helper lines serve
-            # the release only through a sign-in stored here; without one they
-            # serve nothing, so they go, as sign_out removes them.
-            if env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com >/dev/null 2>&1; then
-                stored=1
-            else
-                _remove_gh_git_helpers
-            fi
-            info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer."
-            info "That token stays valid on GitHub until you revoke it where it was made"
-            info "(a personal access token: https://github.com/settings/tokens)."
-            _key_tied_warning
-            if [[ "$stored" == 1 ]]; then
+            _env_token_note
+            if _stored_signin; then
                 warn "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"
                 warn "over HTTPS, and its updates use it."
+                _point_at_key_line
+                _env_logout_advice "Then sign that session out with:"
             else
+                # gh's helper lines serve nothing without a sign-in stored here.
+                _remove_gh_git_helpers
                 warn "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in."
+                _point_at_key_line
             fi
-            _point_at_key_line
         else
             [[ "$DID_LOGIN" == 1 ]] || whose="the reused"
             warn "keeping $whose GitHub session: the release in ~/rso/current fetches over HTTPS, and"
@@ -925,17 +976,23 @@ finish_auth() {
             _logout_advice "Then sign the session out with:"
             _key_tied_warning
         fi
-    elif [[ "$SIGNIN_REACHED" == 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && _fetches_through_key; then
+    elif [[ "$SIGNIN_REACHED" == 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
+            && { _fetches_through_key || _nothing_fetches; }; then
         # The key does not work from here yet, but this computer fetches through
-        # it, never through gh's HTTPS credentials: a session, this run's or a
-        # reused one, would only sit on the computer, so it goes (a reused one
-        # without revoking it: _keep_token).
-        info "the deploy key does not work from here yet, but this computer fetches through it, not"
-        info "through a GitHub session, so the session does not stay."
+        # it, never through gh's HTTPS credentials, or nothing is left here to
+        # fetch: a session, this run's or a reused one, would only sit on the
+        # computer, so it goes (a reused one without revoking it: _keep_token).
+        if _fetches_through_key; then
+            info "the deploy key does not work from here yet, but this computer fetches through it, not"
+            info "through a GitHub session, so the session does not stay."
+        else
+            info "no release or checkout is left on this computer for a GitHub session to serve, so the"
+            info "session does not stay."
+        fi
         sign_out
     elif [[ "$DID_LOGIN" == 1 ]]; then
         warn "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it."
-        if _release_not_on_key; then
+        if _release_not_on_key && [[ -f "$DEPLOY_KEY" ]]; then
             # Signing out once the key works would stop those updates: the
             # release has to fetch through the key first.
             _point_at_key_line "Once the deploy key works, point the release at it with:"
@@ -946,15 +1003,34 @@ finish_auth() {
         _key_tied_warning
     elif [[ "$SIGNIN_REACHED" == 1 ]]; then
         if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
-            info "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer."
-        elif _release_not_on_key; then
+            _env_token_note
+            if ! _stored_signin; then
+                _remove_gh_git_helpers   # they serve nothing without a sign-in stored here
+            elif _fetches_through_key || _nothing_fetches; then
+                # A sign-in stored beside the token is a reused one (F34): it goes
+                # where it serves nothing, and gh's helper lines with it.
+                _env_signout_stored
+                _remove_gh_git_helpers
+            else
+                warn "The GitHub session stored on this computer stays: this computer fetches over HTTPS,"
+                warn "and its updates use it."
+                if _release_not_on_key && [[ -f "$DEPLOY_KEY" ]]; then
+                    _point_at_key_line "Once the deploy key works, point the release at it with:"
+                    _env_logout_advice "Then sign that session out with:"
+                else
+                    _env_logout_advice "Once the deploy key works, sign it out with:"
+                fi
+            fi
+        elif _release_not_on_key && [[ -f "$DEPLOY_KEY" ]]; then
             warn "a reused GitHub session is still signed in on this box: the release in ~/rso/current"
             warn "fetches over HTTPS, and its updates use it."
             _point_at_key_line "Once the deploy key works, point the release at it with:"
             _logout_advice "Then sign the session out with:"
+            _key_tied_warning
         else
             warn "a reused GitHub session is still signed in on this box."
             _logout_advice "Once the deploy key works, sign it out with:"
+            _key_tied_warning
         fi
     fi
     AUTH_FINISHED=1
@@ -1070,10 +1146,11 @@ _vf() {
 # _rerun_caution <command>: a deploy-key script without --verify-first points the
 # release at the key before it checks it, and leaves it there when the check
 # fails. A release that fetched over HTTPS then stops updating where SSH to
-# GitHub is blocked, so say so, unless ~/rso/current fetches through the key.
+# GitHub is blocked, so say so for such a release. A new install's release is
+# built later from the checkout, which pass 1 of that script points at the key.
 _rerun_caution() {
     [[ "$1" != *--verify-first* ]] || return 0
-    if [[ -d "$CUR/.git" ]] && ! _release_not_on_key; then return 0; fi
+    _release_not_on_key || return 0
     warn "(that script points the release at the key before it checks the key, and leaves it there if"
     warn "the check fails: for a release that fetches over HTTPS, run it where SSH to GitHub works, or"
     warn "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/$APP_SLUG.git)"
@@ -2546,7 +2623,9 @@ installed_full_run() {
         # Pi, against the temporary copy only.
         local rerun="bash <the release>/scripts/setup_terminal_deploy_key.sh"
         if [[ -f "$CUR/scripts/setup_terminal_deploy_key.sh" ]]; then
-            rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$CUR/scripts/setup_terminal_deploy_key.sh")"
+            # The command runs after the reinstall, which puts the target's release
+            # (its script is in BUILD) at ~/rso/current.
+            rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$BUILD/scripts/setup_terminal_deploy_key.sh")"
         fi
         provision_deploy_key "$BUILD" "$rerun"
         if [[ "$SSH_VERIFIED" == 1 ]]; then
@@ -2596,13 +2675,18 @@ _on_exit() {
     _nvme_remove_staged
     [[ -z "$APP_DIR" ]] || _ensure_ssh_origin
     # A token from GH_TOKEN or GITHUB_TOKEN is not stored here, so there is
-    # nothing to sign out.
+    # nothing of its own to sign out; a sign-in stored beside it is named.
     if [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 \
             && gh auth status --hostname github.com >/dev/null 2>&1; then
         warn "this run ended early; your GitHub session is still signed in on this box."
         _logout_advice "Remove it with:"
+    elif [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
+            && [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
+            && command -v gh >/dev/null 2>&1 && _stored_signin; then
+        warn "this run ended early; a GitHub session stored on this box is still signed in."
+        _env_logout_advice "Remove it with:"
     fi
     # 5 means the NVMe restart and nothing else: any other 5, such as a failing
     # command's status under set -e, ends the run with 1 instead.
