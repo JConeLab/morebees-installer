@@ -538,9 +538,10 @@ the release works, so the commands never name it.
   which makes a new key and prints it, and ask the registrar by hand (above) or
   an admin to add it. `--verify-first` (from MoreBees v0.5.1) leaves the
   release's origin as it is until GitHub accepts the new key. An older release's
-  script has no `--verify-first`, and points the release at the new key at once,
-  so a release that fetched over HTTPS stops updating until the key is added:
-  put it back with the command in the "registered ..." entry above.
+  script refuses `--verify-first`, so leave it out there; that script points the
+  release at the new key at once, so a release that fetched over HTTPS stops
+  updating until the key is added: put it back with the command in the
+  "registered ..." entry above.
 - **"MoreBees is in use"**: an `--only` run of phase 20, 70, 75 or 90, or on a
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
