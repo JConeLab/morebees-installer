@@ -346,10 +346,11 @@ checks the key (see the troubleshooting entry for "registered ..., but it does
 not work from here yet"). The installers remove `~/projects/RenAndStimPi` once
 the release works, so the commands never name it.
 
-A run on a Pi that ends with 3 or 4 while the deploy key does not work ends with
-the set-up command for the release still in `~/rso/current`. A command given
-earlier for after a reinstall can name `--verify-first`, which a release older
-than MoreBees v0.5.1 refuses.
+When the installer on a Pi ends with 3 or 4 after the bootstrap signed in, and
+the deploy key does not work, the run ends with the set-up command for the
+release still in `~/rso/current`, unless it has already given the command that
+points that release at the key. A command given earlier for after a reinstall
+can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 
 ## Logs
 
@@ -484,13 +485,19 @@ than MoreBees v0.5.1 refuses.
 
 ## Troubleshooting
 
-- **"this GitHub account cannot access ..."**: your account lacks read access to
-  the private app repository, or GitHub could not be reached; ask an admin to
-  invite you. The session that was used stays signed in, and a run again reuses
-  it, so to run with another account, remove it first with the command the
-  bootstrap prints. Where the release in `~/rso/current` fetches over HTTPS with a
-  session that was there before the run, the bootstrap says so: keep that session
-  if only the network was at fault, since the release's updates use it.
+- **"this GitHub account cannot access ..."**: the account cannot read the
+  private app repository, or GitHub could not be reached. For the first, ask an
+  admin to invite the account; for the second, run the command again once GitHub
+  can be reached.
+  - With a token from `GH_TOKEN`, the token is what was checked, and nothing of it
+    is stored here: run again with a token that can read the app repository. A
+    sign-in stored beside it was not checked; the bootstrap says what to do with
+    it.
+  - Otherwise the session that was used stays signed in, and a run again reuses
+    it: to run with another account, remove it first with the command the
+    bootstrap prints. Where the release in `~/rso/current` fetches over HTTPS with
+    a session that was there before the run, the bootstrap says to keep it if only
+    the network was at fault, since the release's updates use it.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
   the key. When adding it with your own sign-in failed without GitHub refusing

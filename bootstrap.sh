@@ -538,7 +538,7 @@ sign_out() {
         # sign-out without a token gives.
         if _stored_signin; then
             if [[ "$SSH_VERIFIED" == 1 ]] && _fetches_through_key; then
-                info "this computer updates with its own deploy key, so the GitHub session stored here does not stay."
+                info "this computer updates with its own deploy key, so this run signs out the GitHub session stored here."
             fi
             _env_signout_stored
         fi
@@ -1000,7 +1000,13 @@ finish_auth() {
         fi
         sign_out
     elif [[ "$DID_LOGIN" == 1 ]]; then
-        warn "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it."
+        if [[ -d "$CUR/.git" ]]; then
+            warn "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it."
+        else
+            # No release in ~/rso/current yet: the checkout is what fetches with it.
+            warn "keeping your GitHub session: the checkout in $APP_DIR"
+            warn "fetches over HTTPS with it."
+        fi
         if _release_not_on_key && [[ -f "$DEPLOY_KEY" ]]; then
             # Signing out once the key works would stop those updates: the
             # release has to fetch through the key first.
@@ -1018,12 +1024,17 @@ finish_auth() {
             elif _fetches_through_key || _nothing_fetches; then
                 # A sign-in stored beside the token is a reused one (F34): it goes
                 # where it serves nothing, and gh's helper lines with it.
-                info "nothing on this computer fetches through the GitHub session stored here, so it does not stay."
+                info "nothing on this computer fetches through the GitHub session stored here, so this run signs it out."
                 _env_signout_stored
                 _remove_gh_git_helpers
             else
-                warn "The GitHub session stored on this computer stays: this computer fetches over HTTPS,"
-                warn "and its updates use it."
+                if [[ -d "$CUR/.git" ]]; then
+                    warn "The GitHub session stored on this computer stays: this computer fetches over HTTPS,"
+                    warn "and its updates use it."
+                else
+                    warn "The GitHub session stored on this computer stays: the checkout in $APP_DIR"
+                    warn "fetches over HTTPS with it."
+                fi
                 if _release_not_on_key && [[ -f "$DEPLOY_KEY" ]]; then
                     _point_at_key_line "Once the deploy key works, point the release at it with:"
                     _env_logout_advice "Then sign that session out with:"
@@ -1044,8 +1055,8 @@ finish_auth() {
         else
             # Left here: no release in ~/rso/current, and a checkout with no deploy
             # key, which fetches over HTTPS (_fetches_through_key, _nothing_fetches).
-            warn "a reused GitHub session is still signed in on this box: this computer fetches over"
-            warn "HTTPS, and its updates use it."
+            warn "a reused GitHub session is still signed in on this box: the checkout in $APP_DIR"
+            warn "fetches over HTTPS with it."
             _logout_advice "When you no longer need it, sign it out with:"
             _key_tied_warning
         fi
@@ -1175,9 +1186,9 @@ _rerun_caution() {
     elif [[ "$ROLE" != terminal ]]; then
         return 0
     fi
-    warn "(that script points the release at the key before it checks the key, and leaves it there if"
-    warn "the check fails: for a release that fetches over HTTPS, run it where SSH to GitHub works, or"
-    warn "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/$APP_SLUG.git)"
+    warn "That script points the release at the key before it checks the key, and leaves it there if"
+    warn "the check fails. For a release that fetches over HTTPS, run it where SSH to GitHub works, or"
+    warn "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/$APP_SLUG.git"
 }
 
 # _point_cmd: the command that points the release in ~/rso/current at the deploy
@@ -1247,9 +1258,11 @@ run_end() {
     if [[ "$rc" == 0 || "$rc" == 2 ]]; then
         _closing_update_line
     elif [[ "$ROLE" == standalone && ( "$rc" == 3 || "$rc" == 4 ) && "$SIGNIN_REACHED" == 1 \
-            && "$SSH_VERIFIED" != 1 ]]; then
+            && "$SSH_VERIFIED" != 1 && "$POINT_LINE_SHOWN" != 1 ]]; then
         # ~/rso/current still holds the release that was there: the key command
-        # printed for after a reinstall can name an option its script lacks.
+        # printed for after a reinstall can name an option its script lacks. A
+        # run that has given the command that points that release at the key
+        # adds nothing, as in _closing_update_line.
         _key_setup_line
     fi
     # 5 means the NVMe restart (nvme_power_check). An installer's own 5 is a
@@ -2654,9 +2667,9 @@ installed_full_run() {
         if [[ -f "$CUR/scripts/setup_terminal_deploy_key.sh" ]]; then
             # The command is for after the reinstall, which puts the target's
             # release (its script is in BUILD) at ~/rso/current: an older release
-            # left there by a reinstall that did not finish refuses --verify-first,
-            # and run_end then gives the command for that release. The note is a
-            # shell comment, so the line can be pasted whole.
+            # left there by a reinstall that ended with 3 or 4 refuses
+            # --verify-first, and run_end then gives the command for that release.
+            # The note is a shell comment, so the line can be pasted whole.
             rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$BUILD/scripts/setup_terminal_deploy_key.sh")  # once the reinstall has finished"
         fi
         provision_deploy_key "$BUILD" "$rerun"
