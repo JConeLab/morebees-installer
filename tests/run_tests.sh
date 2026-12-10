@@ -907,7 +907,8 @@ echo "5. the EXIT trap is armed before the sign-in"
 new_sandbox stub
 touch "$CUR_SB/gh_session"
 run_bootstrap STUB_GIT_NO_ACCESS=1 -- --standalone
-check "an account without access stops the run" eval 'out_has "cannot access" && rc_is 1'
+check "an account without access stops the run, naming both causes" \
+    eval 'out_has "could not read JConeLab/RenAndStimPi with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached" && rc_is 1'
 check "the session left behind is reported" out_has "your GitHub session is still signed in"
 check "the log path is printed" out_has "Bootstrap log:"
 done_sb
@@ -981,7 +982,7 @@ done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "key not verified: the session does not stay (the Pi fetches through its key), no update promise" \
-    eval 'out_has "so the session does not stay." && out_hasnt "keeping your GitHub session" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && out_hasnt "keeping your GitHub session" && out_hasnt "Future updates arrive inside the app."'
 check "key not verified: signed out after the installer, not before" before "installer ran" "gh auth logout"
 check "key not verified: no claim that it updates with its own deploy key" \
     eval 'out_has "signed your GitHub account out of this computer." && out_hasnt "(it updates with its own deploy key)"'
@@ -2425,7 +2426,7 @@ check "the key was not checked again" test "$(grep -c "^deploy-key setup" "$CUR_
 check "how to finish once the request is answered" \
     eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current  # once the install has finished"'
 check "the Pi fetches through its key, so the session leaves after the installer; no update promise" \
-    eval 'out_has "so the session does not stay." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
 check "no close reason to read: the request never closed" no_event "gh api"
 done_sb
 
@@ -2440,7 +2441,7 @@ check "so the admin's own sign-in was tried" event "gh repo deploy-key"
 check "points to the answer, which says why" \
     out_has "The key registrar did not confirm the key: its answer at https://github.com/JConeLab/morebees-installer/issues/42 says why."
 check "the session leaves after the installer, no update promise" \
-    eval 'out_has "so the session does not stay." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
 done_sb
 
 echo "67. RSO_KEY_REGISTRAR=0: no request; an admin adds the key, as before"
@@ -2902,7 +2903,7 @@ fresh_sandbox
 run_bootstrap STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "no ~/rso/current: the checkout this run made decides" test ! -e "$CUR_SB/home/rso/current"
 check "exit 0, signed out after the installer" \
-    eval 'rc_is 0 && out_has "so the session does not stay." && before "installer ran" "gh auth logout"'
+    eval 'rc_is 0 && out_has "so this run signs the session out." && before "installer ran" "gh auth logout"'
 done_sb
 
 echo "100. a new install whose release folder fetches over HTTPS while the key works: pointed at the key"
@@ -3092,7 +3093,7 @@ check "exit 0, and the closing line gives the set-up command, not the one for a 
 check "with the caution for this release's older script, which the release on HTTPS needs" \
     eval 'grep -A3 -F "Set the key up with:" "$CUR_SB/out.txt" | grep -F "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git" | grep -q "RenAndStimPi\.git$"'
 check "the put-back command, copied to the end of its line, parses as shell" \
-    eval 'bash -n -c "$(grep -F "put the release back with: " "$CUR_SB/out.txt" | head -n 1 | sed "s/.*put the release back with: //")" 2>/dev/null'
+    eval 'l="$(grep -F "put the release back with: " "$CUR_SB/out.txt" | head -n 1 | sed "s/.*put the release back with: //")" && [ -n "$l" ] && bash -n -c "$l" 2>/dev/null'
 done_sb
 
 echo "114. a release whose key script takes --verify-first (v0.5.1 on): the commands use it, with no caution"
@@ -3159,7 +3160,7 @@ echo "118. a Terminal PC whose wizard removed the checkout and then failed, with
 fresh_sandbox
 run_bootstrap STUB_WIZARD_REMOVES_CHECKOUT=1 STUB_INSTALLER_RC=1 STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
 check "exit 1, signed out, and the run says why" \
-    eval 'rc_is 1 && event "gh auth logout" && out_has "no release or checkout is left on this computer for a GitHub session to serve, so the"'
+    eval 'rc_is 1 && event "gh auth logout" && out_has "no release or checkout is left on this computer for a GitHub session to serve, so this" && out_has "run signs the session out."'
 check "with no claim that something fetches over HTTPS" \
     eval 'out_hasnt "fetches over HTTPS, and its updates use it" && out_hasnt "keeping your GitHub session"'
 done_sb
@@ -3257,7 +3258,7 @@ https_release
 touch "$CUR_SB/gh_session"
 run_bootstrap -- --terminal
 check "a reused sign-in without access, on a Terminal PC whose release fetches over HTTPS: the run stops there, the sign-in left in place" \
-    eval 'rc_is 1 && out_has "this GitHub account cannot access JConeLab/RenAndStimPi" && test -f "$CUR_SB/gh_session"'
+    eval 'rc_is 1 && out_has "could not read JConeLab/RenAndStimPi with this GitHub account" && test -f "$CUR_SB/gh_session"'
 check "... says so, to keep it only if GitHub could not be reached, and how to remove it" \
     eval 'out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "keep it if GitHub could not be" && out_has "In that case, remove it with: gh auth logout --hostname github.com"'
 check "... with no plain word that the release's updates use it" \
@@ -3307,7 +3308,7 @@ check "exit 0, no ~/rso/current, and the reused sign-in kept" \
 check "says why it stays, and to sign it out when no longer needed, with no word of a deploy key there is not" \
     eval 'out_has "a reused GitHub session is still signed in on this box: the checkout in $CUR_SB/home/projects/RenAndStimPi" && out_has "fetches over HTTPS with it." && out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com" && out_hasnt "Once the deploy key works"'
 check "... and no claim about updates, which the closing lines say do not arrive in the app yet" \
-    eval 'out_hasnt "its updates use it" && out_has "There is no release folder at ~/rso/current"'
+    eval 'out_hasnt "its updates use it" && out_hasnt "updates will use" && out_has "There is no release folder at ~/rso/current"'
 done_sb
 for who in signin token; do
     fresh_sandbox
@@ -3324,7 +3325,7 @@ for who in signin token; do
         lead="The GitHub session stored on this computer stays: the checkout in $CUR_SB/home/projects/RenAndStimPi"
     fi
     check "$who: the same state names the checkout, with no claim about updates" \
-        eval 'rc_is 0 && out_has "'"$lead"'" && out_has "fetches over HTTPS with it." && out_hasnt "its updates use it"'
+        eval 'rc_is 0 && out_has "'"$lead"'" && out_has "fetches over HTTPS with it." && out_hasnt "its updates use it" && out_hasnt "updates will use"'
     done_sb
 done
 

@@ -21,7 +21,9 @@
 # (standalone Pi), or after the installer (terminal). There, and at the end of a
 # run whose key does not work, a sign-in, this run's or a reused one, stays only
 # where the release this computer runs fetches over HTTPS, since its updates use
-# it (finish_auth, _release_not_on_key, _fetches_through_key). When the key
+# it, or, while ~/rso/current holds no release, where the checkout has no deploy
+# key and fetches over HTTPS with it (finish_auth, _release_not_on_key,
+# _fetches_through_key). When the key
 # works, a release folder that a new install's installer made is first pointed
 # at it; one that was there before is left as it is, and the run prints the
 # command that points it at the key (_point_at_key_line). A sign-in stored
@@ -397,7 +399,7 @@ github_signin() {
         || die "could not let git use the GitHub sign-in (gh auth setup-git failed)."
     # Fail early if the account cannot see the app repo.
     GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/$APP_SLUG.git" HEAD >/dev/null 2>&1 \
-        || die "this GitHub account cannot access $APP_SLUG -- ask an admin for read access."
+        || die "could not read $APP_SLUG with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached (run this again later)."
     ACCESS_OK=1
     ok "GitHub access to $APP_SLUG confirmed"
 }
@@ -795,7 +797,7 @@ provision_deploy_key() {
 
     [[ -d "$repo_dir/.git" ]] || return 0   # clone missing (should not happen)
     if [[ ! -f "$setup" ]]; then
-        warn "this release has no deploy-key setup script -- updates will use your GitHub session instead."
+        warn "this release has no deploy-key setup script -- this computer fetches over HTTPS with your GitHub session instead."
         return 0
     fi
 
@@ -993,10 +995,10 @@ finish_auth() {
         # computer, so it goes (a reused one without revoking it: _keep_token).
         if _fetches_through_key; then
             info "the deploy key does not work from here yet, but this computer fetches through it, not"
-            info "through a GitHub session, so the session does not stay."
+            info "through a GitHub session, so this run signs the session out."
         else
-            info "no release or checkout is left on this computer for a GitHub session to serve, so the"
-            info "session does not stay."
+            info "no release or checkout is left on this computer for a GitHub session to serve, so this"
+            info "run signs the session out."
         fi
         sign_out
     elif [[ "$DID_LOGIN" == 1 ]]; then
@@ -2668,8 +2670,9 @@ installed_full_run() {
             # The command is for after the reinstall, which puts the target's
             # release (its script is in BUILD) at ~/rso/current: an older release
             # left there by a reinstall that ended with 3 or 4 refuses
-            # --verify-first, and run_end then gives the command for that release.
-            # The note is a shell comment, so the line can be pasted whole.
+            # --verify-first, and run_end then gives the set-up command for that
+            # release, unless finish_auth has given the command that points it at
+            # the key. The note is a shell comment, so the line can be pasted whole.
             rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$BUILD/scripts/setup_terminal_deploy_key.sh")  # once the reinstall has finished"
         fi
         provision_deploy_key "$BUILD" "$rerun"

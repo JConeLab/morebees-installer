@@ -428,7 +428,9 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   computer runs fetches over HTTPS, because its updates use it: a release
   without the deploy-key script, for example, or a Terminal PC's release that
   was already in `~/rso/current`, which the bootstrap leaves as it is (a release
-  folder that a new install made is pointed at the key once the key works). The
+  folder that a new install made is pointed at the key once the key works).
+  While `~/rso/current` holds no release, the same holds for the checkout when
+  the computer has no deploy key: it fetches over HTTPS with the sign-in. The
   bootstrap says why the sign-in stays, prints the command that points the
   release at the key when the computer has one (it changes nothing until GitHub
   accepts the key), then how to sign out. A computer whose release fetches
@@ -485,7 +487,7 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 
 ## Troubleshooting
 
-- **"this GitHub account cannot access ..."**: the account cannot read the
+- **"could not read ... with this GitHub account"**: the account cannot read the
   private app repository, or GitHub could not be reached. For the first, ask an
   admin to invite the account; for the second, run the command again once GitHub
   can be reached.
