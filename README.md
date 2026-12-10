@@ -509,6 +509,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   `~/rso/current` fetches over HTTPS with it, it stays, since that costs nothing
   if it was revoked; otherwise the bootstrap prints how to remove it. A run again
   uses it if GitHub accepts it then, and signs in anew if not.
+  - **"GitHub did not accept the token from GH_TOKEN or GITHUB_TOKEN, or could not
+    be reached"**: with a token set, the token is what was checked, and the
+    bootstrap offers no sign-in, since gh refuses one while a token is set. Check
+    the token (a classic token needs `repo` and `read:org`; see `GH_TOKEN`
+    above), or run the command again once GitHub can be reached.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
   the key. When adding it with your own sign-in failed without GitHub refusing

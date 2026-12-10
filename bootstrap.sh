@@ -376,6 +376,10 @@ github_signin() {
     if gh auth status --hostname github.com >/dev/null 2>&1; then
         info "already signed in to GitHub -- reusing that session"
         SIGNIN_OK=1
+    elif [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        # gh auth status checked the token, and gh refuses to sign in while one
+        # is set: name the token, and offer no sign-in.
+        die "GitHub did not accept the token from GH_TOKEN or GITHUB_TOKEN, or could not be reached: check the token (see GH_TOKEN in the README: a classic token needs repo and read:org), or run this again later."
     else
         echo
         info "One-time GitHub sign-in: a one-time code and a URL appear below."
@@ -516,13 +520,16 @@ _gh_hosts_file() {
 # GH_TOKEN or GITHUB_TOKEN (which gh's commands use instead while it is set).
 # It asks gh's own configuration, never GitHub, so the answer holds when GitHub
 # cannot be reached, where gh auth status, which checks the token with GitHub,
-# fails: gh auth token, or on a gh before 2.17, which lacks it, the host's
-# entry in hosts.yml, which gh auth logout removes.
+# fails: gh auth token, or on a gh before 2.17, which lacks it, an oauth_token
+# with a value under the host's entry in hosts.yml, which gh auth logout
+# removes (the entry alone can hold settings, as gh config set -h writes them).
 _stored_signin() {
     if _gh_has_auth_token; then
         env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com >/dev/null 2>&1
     else
-        grep -q '^github\.com:' "$(_gh_hosts_file)" 2>/dev/null
+        awk '/^[^ \t]/ { gh = ($0 ~ /^github\.com:[ \t]*$/) }
+             gh && /^[ \t]+oauth_token:[ \t]*[^ \t]/ { f = 1 }
+             END { exit !f }' "$(_gh_hosts_file)" 2>/dev/null
     fi
 }
 
@@ -536,14 +543,15 @@ _env_token_note() {
 }
 
 # _env_logout_advice <lead>: how to sign out the sign-in stored here while a token
-# is in GH_TOKEN or GITHUB_TOKEN, keeping its token valid on GitHub.
+# is in GH_TOKEN or GITHUB_TOKEN, without revoking its token. This run did not
+# check that sign-in, so the advice says nothing of whether its token is valid.
 _env_logout_advice() {
     if _gh_revokes_on_logout; then
         warn "$1 env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com --no-revoke"
-        warn "(--no-revoke keeps its token valid on GitHub: revoking it would delete any deploy key it added)"
+        warn "(--no-revoke does not revoke its token: revoking it would delete any deploy key it added)"
     else
         warn "$1 env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"
-        warn "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it on its own)"
+        warn "(this gh does not revoke its token when it signs out)"
         _revoke_warning
     fi
 }
@@ -567,7 +575,7 @@ _env_signout_stored() {
     fi
     info "signed out the GitHub session stored on this computer, without revoking it (this run did not create it)."
     if [[ "$revokes" == 0 ]]; then
-        info "Its token stays valid on GitHub, unused, until GitHub revokes it on its own."
+        info "This gh does not revoke its token when it signs out; GitHub revokes an unused one on its own."
         _revoke_warning
     fi
     _log "signed out the sign-in stored beside GH_TOKEN, without revoking it"
@@ -2832,7 +2840,7 @@ _on_exit() {
     elif [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 && _stored_signin; then
-        warn "this run ended early; a GitHub session stored on this box is still signed in."
+        warn "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)."
         _early_end_advice
     fi
     # 5 means the NVMe restart and nothing else: any other 5, such as a failing

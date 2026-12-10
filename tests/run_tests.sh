@@ -78,14 +78,19 @@ sgit() {
 cat > "$TEMPLATES/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh stand-in. Its session is the file $STUB_DIR/gh_session.
-# gh before 2.17 keeps its sign-in as the host's entry in hosts.yml, which the
-# bootstrap reads on such a gh: keep one in step with the session file.
+# gh before 2.17 keeps its sign-in as an oauth_token under the host's entry in
+# hosts.yml, in gh's configuration folder, which the bootstrap reads on such a
+# gh: keep one in step with the session file. STUB_GH_HOSTS_FIXED=1 leaves the
+# file as the test wrote it.
 sync_hosts() {
-    f="$HOME/.config/gh/hosts.yml"
+    if [ -n "${GH_CONFIG_DIR:-}" ]; then d="$GH_CONFIG_DIR"
+    elif [ -n "${XDG_CONFIG_HOME:-}" ]; then d="$XDG_CONFIG_HOME/gh"
+    else d="$HOME/.config/gh"; fi
+    [ "${STUB_GH_HOSTS_FIXED:-0}" = 0 ] || return 0
     if [ -f "$STUB_DIR/gh_session" ]; then
-        mkdir -p "${f%/*}" && printf 'github.com:\n    user: tester\n    git_protocol: https\n' > "$f"
+        mkdir -p "$d" && printf 'github.com:\n    oauth_token: stand-in-token\n    user: tester\n    git_protocol: https\n' > "$d/hosts.yml"
     else
-        rm -f "$f"
+        rm -f "$d/hosts.yml"
     fi
 }
 sync_hosts
@@ -149,6 +154,12 @@ case "$1 ${2:-}" in
         echo "${GH_PROMPT_DISABLED:-unset}" > "$STUB_DIR/gh_prompt_disabled"
         echo "! First copy your one-time code: TEST-CODE" >&2
         echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
+        if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+            # The real gh refuses to sign in while a token is set.
+            echo "The value of the GH_TOKEN environment variable is being used for authentication." >&2
+            echo "To have GitHub CLI store credentials instead, first clear the value from the environment." >&2
+            exit 1
+        fi
         [ "${STUB_GH_LOGIN_RC:-0}" = 0 ] || exit "$STUB_GH_LOGIN_RC"
         touch "$STUB_DIR/gh_session"; sync_hosts
         # Signed in: the app's https URL now reaches the sandbox remote, unless
@@ -2797,8 +2808,8 @@ touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "beside a sign-in stored here, on a Pi that fetches through its key: that sign-in is signed out, the token set aside" \
     eval 'rc_is 0 && event "gh auth logout --hostname github.com" && test ! -e "$CUR_SB/gh_session" && gh_helpers_gone'
-check "... and the run says why, and that this gh leaves its token valid" \
-    eval 'out_has "nothing on this computer fetches through the GitHub session stored here, so this run signs it out." && out_has "Its token stays valid on GitHub, unused, until GitHub revokes it on its own."'
+check "... and the run says why, and that this gh does not revoke its token" \
+    eval 'out_has "nothing on this computer fetches through the GitHub session stored here, so this run signs it out." && out_has "This gh does not revoke its token when it signs out; GitHub revokes an unused one on its own."'
 done_sb
 
 echo "89. a key GitHub calls in use: the reason, and where to read what to do"
@@ -3281,7 +3292,7 @@ https_release
 touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token RSO_GIT_REF=v9.9.9 -- --terminal
 check "with a token beside a stored sign-in: the same, with gh told to set the token aside" \
-    eval '! rc_is 0 && test -f "$CUR_SB/gh_session" && out_has "this run ended early; a GitHub session stored on this box is still signed in." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+    eval '! rc_is 0 && test -f "$CUR_SB/gh_session" && out_has "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
 done_sb
 
 echo "124. a reused sign-in with a release on HTTPS that has no key script: it stays, and the run says why"
@@ -3492,7 +3503,7 @@ https_release
 touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token -- --terminal
 check "beside a token, which is what this run checked, with a release on HTTPS: it stays, with what fetches with it, and no claim that it works" \
-    eval 'rc_is 0 && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_has "over HTTPS with it." && out_hasnt "its updates use it"'
+    eval 'rc_is 0 && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_has "over HTTPS with it." && out_hasnt "its updates use it" && out_hasnt "its token valid"'
 done_sb
 fresh_sandbox
 https_release
@@ -3510,6 +3521,45 @@ for revokes in 0 1; do
         eval 'rc_is 1 && out_has "This run did not use it: GitHub rejected it, or could not be reached." && grep -q "Remove it with: '"$cmd"'\$" "$CUR_SB/out.txt" && out_hasnt "keep it if" && out_hasnt "its token valid"'
     done_sb
 done
+
+echo "133. a token that GitHub does not accept at the sign-in step, and an old gh's hosts.yml"
+fresh_sandbox
+run_bootstrap GH_TOKEN=test-token STUB_GH_STATUS_OFFLINE_AFTER=0 -- --standalone
+check "a token that gh auth status rejects: the run names the token, and offers no sign-in" \
+    eval 'rc_is 1 && out_has "GitHub did not accept the token from GH_TOKEN or GITHUB_TOKEN, or could not be reached: check the token" && no_event "gh auth login" && out_hasnt "One-time GitHub sign-in"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap GH_TOKEN=test-token STUB_GH_STATUS_OFFLINE_AFTER=0 STUB_GH_REVOKES=1 -- --terminal
+check "... beside a stored sign-in a release on HTTPS fetches with: stored, not signed in, and no word on its token's validity" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)." && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "(--no-revoke does not revoke its token: revoking it would delete any deploy key it added)" && out_hasnt "its token valid"'
+done_sb
+fresh_sandbox
+https_release
+mkdir -p "$CUR_SB/home/.config/gh"; printf 'github.com:\n    git_protocol: ssh\n' > "$CUR_SB/home/.config/gh/hosts.yml"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_HOSTS_FIXED=1 -- --terminal
+check "an old gh's hosts.yml holding a setting and no token: no sign-in stored, no sign-out, and the setting kept" \
+    eval 'rc_is 0 && gh_helpers_gone && out_has "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in." && no_event "gh auth logout" && grep -q "git_protocol: ssh" "$CUR_SB/home/.config/gh/hosts.yml"'
+done_sb
+for where in GH_CONFIG_DIR XDG_CONFIG_HOME; do
+    fresh_sandbox
+    https_release
+    touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+    if [ "$where" = GH_CONFIG_DIR ]; then cfg="GH_CONFIG_DIR=$CUR_SB/ghcfg"; hosts="$CUR_SB/ghcfg/hosts.yml"
+    else cfg="XDG_CONFIG_HOME=$CUR_SB/xdg"; hosts="$CUR_SB/xdg/gh/hosts.yml"; fi
+    run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 "$cfg" -- --terminal
+    check "an old gh with $where set: the stored sign-in is found in that folder's hosts.yml" \
+        eval 'rc_is 0 && test -f "'"$hosts"'" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"'
+    done_sb
+done
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 -- --standalone
+check "an old gh, a stored sign-in GitHub rejected, and the new sign-in failing on a new Pi: not used, with the command that removes it" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box." && out_has "This run did not use it: GitHub rejected it, or could not be reached." && grep -q "Remove it with: gh auth logout --hostname github.com\$" "$CUR_SB/out.txt"'
+done_sb
 
 echo
 echo "== $PASS passed, $FAIL failed =="
