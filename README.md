@@ -491,10 +491,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   private app repository, or GitHub could not be reached. For the first, ask an
   admin to invite the account; for the second, run the command again once GitHub
   can be reached.
-  - With a token from `GH_TOKEN`, the token is what was checked, and nothing of it
-    is stored here: run again with a token that can read the app repository. A
-    sign-in stored beside it was not checked; the bootstrap says what to do with
-    it.
+  - **"could not read ... with the token from GH_TOKEN or GITHUB_TOKEN"**: the
+    token is what was checked, and nothing of it is stored here. Run again with a
+    token that can read the app repository (see `GH_TOKEN` above), or once GitHub
+    can be reached. A sign-in stored beside it was not checked; the bootstrap
+    says what to do with it.
   - Otherwise the session that was used stays signed in, and a run again reuses
     it: to run with another account, remove it first with the command the
     bootstrap prints. Where the release in `~/rso/current` fetches over HTTPS with

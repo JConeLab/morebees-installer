@@ -397,9 +397,13 @@ github_signin() {
     # Let plain git use gh's credentials (the clone runs over https).
     gh auth setup-git --hostname github.com </dev/null \
         || die "could not let git use the GitHub sign-in (gh auth setup-git failed)."
-    # Fail early if the account cannot see the app repo.
-    GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/$APP_SLUG.git" HEAD >/dev/null 2>&1 \
-        || die "could not read $APP_SLUG with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached (run this again later)."
+    # Fail early if the account (or the token from GH_TOKEN) cannot see the app repo.
+    if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/$APP_SLUG.git" HEAD >/dev/null 2>&1; then
+        if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+            die "could not read $APP_SLUG with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository (use one that can: see GH_TOKEN in the README), or GitHub could not be reached (run this again later)."
+        fi
+        die "could not read $APP_SLUG with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached (run this again later)."
+    fi
     ACCESS_OK=1
     ok "GitHub access to $APP_SLUG confirmed"
 }
@@ -480,8 +484,11 @@ _key_tied_warning() {
 
 # _stored_signin: a sign-in is stored on this computer, apart from any token in
 # GH_TOKEN or GITHUB_TOKEN (which gh's commands use instead while it is set).
+# gh auth token reads gh's own configuration and asks GitHub nothing (gh 2.23,
+# Bookworm's, has it), so the answer holds when GitHub cannot be reached, where
+# gh auth status, which checks the token with GitHub, fails.
 _stored_signin() {
-    env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com >/dev/null 2>&1
+    env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com >/dev/null 2>&1
 }
 
 # _env_token_note: a token from GH_TOKEN or GITHUB_TOKEN is never stored here,
@@ -562,10 +569,10 @@ sign_out() {
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     fi
     _remove_gh_git_helpers
-    if gh auth status --hostname github.com >/dev/null 2>&1; then
+    if _stored_signin; then
         warn "the GitHub sign-in could not be removed from this computer."
         _logout_advice "Remove it with:"
-        _log "sign-out failed: gh auth status still answers"
+        _log "sign-out failed: a sign-in is still stored"
         return 0
     fi
     if [[ "$SSH_VERIFIED" == 1 ]] && _fetches_through_key; then
@@ -797,7 +804,7 @@ provision_deploy_key() {
 
     [[ -d "$repo_dir/.git" ]] || return 0   # clone missing (should not happen)
     if [[ ! -f "$setup" ]]; then
-        warn "this release has no deploy-key setup script -- this computer fetches over HTTPS with your GitHub session instead."
+        warn "this release has no deploy-key setup script, so this run sets up no deploy key."
         return 0
     fi
 
@@ -2755,11 +2762,12 @@ _on_exit() {
     _nvme_remove_staged
     [[ -z "$APP_DIR" ]] || _ensure_ssh_origin
     # A token from GH_TOKEN or GITHUB_TOKEN is not stored here, so there is
-    # nothing of its own to sign out; a sign-in stored beside it is named.
+    # nothing of its own to sign out; a sign-in stored beside it is named. Both
+    # checks ask gh's configuration, not GitHub, so a run that ended because
+    # GitHub could not be reached still says what it leaves (_stored_signin).
     if [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
-            && command -v gh >/dev/null 2>&1 \
-            && gh auth status --hostname github.com >/dev/null 2>&1; then
+            && command -v gh >/dev/null 2>&1 && _stored_signin; then
         warn "this run ended early; your GitHub session is still signed in on this box."
         _early_end_advice
     elif [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
