@@ -501,6 +501,14 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
     bootstrap prints. Where the release in `~/rso/current` fetches over HTTPS with
     a session that was there before the run, the bootstrap says to keep it if only
     the network was at fault, since the release's updates use it.
+- **"the GitHub sign-in did not finish, or GitHub could not be reached"**: the
+  one-time code was not entered in time or was declined, or GitHub could not be
+  reached. Run the command again, and sign in with an account that can read the
+  app repository. A session stored on the computer before the run, which GitHub
+  rejected or could not check, was not used: where the release in
+  `~/rso/current` fetches over HTTPS with it, it stays, since that costs nothing
+  if it was revoked; otherwise the bootstrap prints how to remove it. A run again
+  uses it if GitHub accepts it then, and signs in anew if not.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
   the key. When adding it with your own sign-in failed without GitHub refusing

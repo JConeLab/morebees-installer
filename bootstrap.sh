@@ -142,7 +142,7 @@ NVME_DROP_MODELS=(KC3000 NM620)
 
 DID_LOGIN=0          # this run created the GitHub session
 SIGNIN_REACHED=0     # this run created or reused a GitHub session
-SIGNIN_OK=0          # GitHub accepted the session it reused, or this run's sign-in finished (github_signin)
+SIGNIN_OK=0          # GitHub accepted the session it reused (or the token from GH_TOKEN), or this run's sign-in finished (github_signin)
 ACCESS_OK=0          # that session read the app repository in this run (github_signin's check)
 GH_HAS_AUTH_TOKEN="" # this gh has `gh auth token`: yes or no, once _gh_has_auth_token has asked
 SSH_VERIFIED=0       # the deploy key reached the app repository in this run
@@ -393,7 +393,7 @@ github_signin() {
         # CanPrompt(); authflow's BrowseURL prints the URL when not interactive;
         # cli/oauth's DeviceFlow then waits in device.Wait, reading no stdin.
         GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web </dev/null \
-            || die "GitHub sign-in failed. Your account needs access to $APP_SLUG."
+            || die "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read $APP_SLUG."
         DID_LOGIN=1
         SIGNIN_OK=1
         _log "signed in to GitHub with a device code"
@@ -499,17 +499,30 @@ _key_tied_warning() {
     fi
 }
 
+# _gh_hosts_file: where gh before 2.17 keeps its sign-ins: hosts.yml in its
+# configuration folder (GH_CONFIG_DIR, else $XDG_CONFIG_HOME/gh, else
+# ~/.config/gh), as internal/config/config_file.go has it in gh 2.4.0.
+_gh_hosts_file() {
+    if [[ -n "${GH_CONFIG_DIR:-}" ]]; then
+        printf '%s\n' "$GH_CONFIG_DIR/hosts.yml"
+    elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+        printf '%s\n' "$XDG_CONFIG_HOME/gh/hosts.yml"
+    else
+        printf '%s\n' "$HOME/.config/gh/hosts.yml"
+    fi
+}
+
 # _stored_signin: a sign-in is stored on this computer, apart from any token in
 # GH_TOKEN or GITHUB_TOKEN (which gh's commands use instead while it is set).
-# gh auth token reads gh's own configuration and asks GitHub nothing, so the
-# answer holds when GitHub cannot be reached, where gh auth status, which checks
-# the token with GitHub, fails. A gh without it (before 2.17) gets gh auth
-# status, as before: right while GitHub can be reached.
+# It asks gh's own configuration, never GitHub, so the answer holds when GitHub
+# cannot be reached, where gh auth status, which checks the token with GitHub,
+# fails: gh auth token, or on a gh before 2.17, which lacks it, the host's
+# entry in hosts.yml, which gh auth logout removes.
 _stored_signin() {
     if _gh_has_auth_token; then
         env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com >/dev/null 2>&1
     else
-        env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com >/dev/null 2>&1
+        grep -q '^github\.com:' "$(_gh_hosts_file)" 2>/dev/null
     fi
 }
 
@@ -2747,18 +2760,24 @@ _bootstrap_traps() {
 # updates need it until the release points at the key. A sign-in that did not
 # read the app repository in this run (ACCESS_OK) may be one that cannot, and a
 # run again reuses it, so the run says so. One that GitHub did not accept at the
-# sign-in step (SIGNIN_OK), revoked or out of reach, was not used, and a run
-# again signs in anew. With a token from GH_TOKEN, those checks were the
-# token's, not the stored sign-in's.
+# sign-in step (SIGNIN_OK), revoked or out of reach, was not used: a run again
+# uses it if GitHub accepts it then, and signs in anew if not. Nothing printed
+# tells the two apart, so a release on HTTPS keeps it, which costs nothing if it
+# was revoked; elsewhere the run gives the command that removes it, without a
+# word on whether its token is valid, and with --no-revoke where gh revokes,
+# since this run did not make it. With a token from GH_TOKEN, those checks were
+# the token's, not the stored sign-in's.
 # shellcheck disable=SC2329  # run from _on_exit, a trap
 _early_end_advice() {
     if [[ "$SIGNIN_OK" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         warn "This run did not use it: GitHub rejected it, or could not be reached."
         if _release_not_on_key; then
-            warn "The release in ~/rso/current fetches over HTTPS with it: keep it if GitHub could not be reached."
-            _logout_advice "Otherwise, remove it with:"
+            warn "The release in ~/rso/current fetches over HTTPS with it, so it stays: a run again uses it if"
+            warn "GitHub accepts it then, and signs in anew if not."
+        elif _gh_revokes_on_logout; then
+            warn "Remove it with: gh auth logout --hostname github.com --no-revoke"
         else
-            _logout_advice "Remove it with:"
+            warn "Remove it with: gh auth logout --hostname github.com"
         fi
         return 0
     fi
@@ -2804,7 +2823,11 @@ _on_exit() {
     if [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 && _stored_signin; then
-        warn "this run ended early; your GitHub session is still signed in on this box."
+        if [[ "$SIGNIN_OK" == 1 ]]; then
+            warn "this run ended early; your GitHub session is still signed in on this box."
+        else
+            warn "this run ended early; a GitHub session is still stored on this box."
+        fi
         _early_end_advice
     elif [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \

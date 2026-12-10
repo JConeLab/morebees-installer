@@ -78,6 +78,17 @@ sgit() {
 cat > "$TEMPLATES/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh stand-in. Its session is the file $STUB_DIR/gh_session.
+# gh before 2.17 keeps its sign-in as the host's entry in hosts.yml, which the
+# bootstrap reads on such a gh: keep one in step with the session file.
+sync_hosts() {
+    f="$HOME/.config/gh/hosts.yml"
+    if [ -f "$STUB_DIR/gh_session" ]; then
+        mkdir -p "${f%/*}" && printf 'github.com:\n    user: tester\n    git_protocol: https\n' > "$f"
+    else
+        rm -f "$f"
+    fi
+}
+sync_hosts
 case " $* " in
     *" --help "*)
         # Help is read, not run: logged as gh-help, so it never counts as the
@@ -139,7 +150,7 @@ case "$1 ${2:-}" in
         echo "! First copy your one-time code: TEST-CODE" >&2
         echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
         [ "${STUB_GH_LOGIN_RC:-0}" = 0 ] || exit "$STUB_GH_LOGIN_RC"
-        touch "$STUB_DIR/gh_session"
+        touch "$STUB_DIR/gh_session"; sync_hosts
         # Signed in: the app's https URL now reaches the sandbox remote, unless
         # STUB_GH_LOGIN_NO_ACCESS=1, an account that cannot read the app repository.
         if [ -d "$STUB_DIR/remote.git" ] && [ "${STUB_GH_LOGIN_NO_ACCESS:-0}" = 0 ]; then
@@ -168,7 +179,7 @@ case "$1 ${2:-}" in
                    echo "failed to revoke GitHub CLI OAuth token" >&2; exit 1
                fi ;;
         esac
-        rm -f "$STUB_DIR/gh_session"; exit 0 ;;
+        rm -f "$STUB_DIR/gh_session"; sync_hosts; exit 0 ;;
     "repo deploy-key")
         # Registered: the deploy-key URL now reaches the sandbox remote. A
         # refusal prints STUB_GH_DEPLOYKEY_ERR (a non-admin's 404 by default).
@@ -950,6 +961,8 @@ echo "6. a failed sign-in is logged"
 new_sandbox stub
 run_bootstrap STUB_GH_LOGIN_RC=1 -- --standalone
 check "exit 1 with a failure report" eval 'rc_is 1 && out_has "bootstrap failure report"'
+check "the message names both causes, and which account to sign in with" \
+    out_has "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read JConeLab/RenAndStimPi."
 check "the report names the bootstrap log" out_has "bootstrap log: $CUR_SB/home/.local/state/morebees/bootstrap-"
 done_sb
 
@@ -3419,7 +3432,7 @@ check "a reused sign-in, a release on HTTPS, and the access check failing with G
 done_sb
 fresh_sandbox
 run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 RSO_GIT_REF=v9.9.9 -- --standalone
-check "this run's own sign-in on a new Pi, GitHub out of reach after it, and the run stopping later: named, with how to remove it" \
+check "this run's own sign-in on a new Pi, gh auth status failing after it as when GitHub goes out of reach, and the run stopping later: named, with how to remove it" \
     eval '! rc_is 0 && event "gh auth login" && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "Remove it with: gh auth logout --hostname github.com"'
 done_sb
 fresh_sandbox
@@ -3456,23 +3469,47 @@ touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_MAKE_LAYOUT=1 -- --standalone
 check "115's case: the stored sign-in beside the token is signed out" \
     eval 'rc_is 0 && event "gh auth logout --hostname github.com" && test ! -e "$CUR_SB/gh_session" && out_has "signed out the GitHub session stored on this computer"'
+check "... with gh's list of commands read once" test "$(grep -c "^gh-help auth --help" "$CUR_SB/events.log")" = 1
 done_sb
-
-echo "132. a stored sign-in that GitHub has revoked: the run says only what holds for it"
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
-run_bootstrap GH_TOKEN=test-token STUB_GH_SESSION_REVOKED=1 -- --terminal
-check "beside a token, with a release on HTTPS: it stays, with what fetches with it, and no claim that it works" \
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_INSTALLER_RC=1 -- --terminal
+check "108's case with GitHub out of reach at the end: the sign-in, found in hosts.yml, and gh's helper lines stay" \
+    eval 'rc_is 1 && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 -- --terminal
+check "125's first case with GitHub out of reach at the end: what the run leaves is still named" \
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi."'
+done_sb
+
+echo "132. a stored sign-in that this run did not check, or that GitHub rejected: the run says only what holds for it"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "beside a token, which is what this run checked, with a release on HTTPS: it stays, with what fetches with it, and no claim that it works" \
     eval 'rc_is 0 && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_has "over HTTPS with it." && out_hasnt "its updates use it"'
 done_sb
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
 run_bootstrap STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 -- --terminal
-check "without a token, the new sign-in failing: the run says it did not use it, with no claim that a run again reuses it" \
-    eval 'rc_is 1 && out_has "This run did not use it: GitHub rejected it, or could not be reached." && out_has "keep it if GitHub could not be reached." && out_has "Otherwise, remove it with: gh auth logout --hostname github.com" && out_hasnt "a run again reuses it" && out_hasnt "This run could not confirm"'
+check "rejected, without a token, the new sign-in failing, with a release on HTTPS: not used, and it stays, with no choice to make" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box." && out_has "This run did not use it: GitHub rejected it, or could not be reached." && out_has "fetches over HTTPS with it, so it stays: a run again uses it if" && out_hasnt "emove it with" && out_hasnt "a run again reuses it" && out_hasnt "This run could not confirm" && out_hasnt "its token valid"'
 done_sb
+for revokes in 0 1; do
+    fresh_sandbox
+    touch "$CUR_SB/gh_session"
+    run_bootstrap STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 "STUB_GH_REVOKES=$revokes" -- --standalone
+    if [ "$revokes" = 1 ]; then cmd="gh auth logout --hostname github.com --no-revoke"; else cmd="gh auth logout --hostname github.com"; fi
+    check "gh revokes=$revokes: rejected, on a new Pi: not used, with the command that removes it, and no word on its token" \
+        eval 'rc_is 1 && out_has "This run did not use it: GitHub rejected it, or could not be reached." && grep -q "Remove it with: '"$cmd"'\$" "$CUR_SB/out.txt" && out_hasnt "keep it if" && out_hasnt "its token valid"'
+    done_sb
+done
 
 echo
 echo "== $PASS passed, $FAIL failed =="
