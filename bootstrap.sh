@@ -140,6 +140,7 @@ NVME_DROP_MODELS=(KC3000 NM620)
 
 DID_LOGIN=0          # this run created the GitHub session
 SIGNIN_REACHED=0     # this run created or reused a GitHub session
+ACCESS_OK=0          # that session read the app repository in this run (github_signin's check)
 SSH_VERIFIED=0       # the deploy key reached the app repository in this run
 KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself (an admin's)
 REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
@@ -397,6 +398,7 @@ github_signin() {
     # Fail early if the account cannot see the app repo.
     GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/$APP_SLUG.git" HEAD >/dev/null 2>&1 \
         || die "this GitHub account cannot access $APP_SLUG -- ask an admin for read access."
+    ACCESS_OK=1
     ok "GitHub access to $APP_SLUG confirmed"
 }
 
@@ -532,8 +534,14 @@ sign_out() {
     if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh refuses to log out a token that comes from the environment, and this
         # run stored nothing. A sign-in stored here beside that token is a reused
-        # one, which goes too, without revoking it (F34).
-        if _stored_signin; then _env_signout_stored; fi
+        # one, which goes too, without revoking it (F34), with the reason that a
+        # sign-out without a token gives.
+        if _stored_signin; then
+            if [[ "$SSH_VERIFIED" == 1 ]] && _fetches_through_key; then
+                info "this computer updates with its own deploy key, so the GitHub session stored here does not stay."
+            fi
+            _env_signout_stored
+        fi
         _remove_gh_git_helpers
         _env_token_note
         return 0
@@ -1034,8 +1042,11 @@ finish_auth() {
             fi
             _key_tied_warning
         else
-            warn "a reused GitHub session is still signed in on this box."
-            _logout_advice "Once the deploy key works, sign it out with:"
+            # Left here: no release in ~/rso/current, and a checkout with no deploy
+            # key, which fetches over HTTPS (_fetches_through_key, _nothing_fetches).
+            warn "a reused GitHub session is still signed in on this box: this computer fetches over"
+            warn "HTTPS, and its updates use it."
+            _logout_advice "When you no longer need it, sign it out with:"
             _key_tied_warning
         fi
     fi
@@ -1235,6 +1246,11 @@ run_end() {
     fi
     if [[ "$rc" == 0 || "$rc" == 2 ]]; then
         _closing_update_line
+    elif [[ "$ROLE" == standalone && ( "$rc" == 3 || "$rc" == 4 ) && "$SIGNIN_REACHED" == 1 \
+            && "$SSH_VERIFIED" != 1 ]]; then
+        # ~/rso/current still holds the release that was there: the key command
+        # printed for after a reinstall can name an option its script lacks.
+        _key_setup_line
     fi
     # 5 means the NVMe restart (nvme_power_check). An installer's own 5 is a
     # failure like any other, and the report above names it.
@@ -2638,8 +2654,10 @@ installed_full_run() {
         if [[ -f "$CUR/scripts/setup_terminal_deploy_key.sh" ]]; then
             # The command is for after the reinstall, which puts the target's
             # release (its script is in BUILD) at ~/rso/current: an older release
-            # left there by a reinstall that did not finish refuses --verify-first.
-            rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$BUILD/scripts/setup_terminal_deploy_key.sh") (once the reinstall has finished)"
+            # left there by a reinstall that did not finish refuses --verify-first,
+            # and run_end then gives the command for that release. The note is a
+            # shell comment, so the line can be pasted whole.
+            rerun="bash $CUR/scripts/setup_terminal_deploy_key.sh --repo $CUR$(_vf "$BUILD/scripts/setup_terminal_deploy_key.sh")  # once the reinstall has finished"
         fi
         provision_deploy_key "$BUILD" "$rerun"
         if [[ "$SSH_VERIFIED" == 1 ]]; then
@@ -2679,9 +2697,23 @@ _bootstrap_traps() {
 
 # _early_end_advice: after a run that ended early, how to remove the sign-in
 # still on this box, unless the release fetches over HTTPS through it: then its
-# updates need it until the release points at the key.
+# updates need it until the release points at the key. A sign-in that did not
+# read the app repository in this run (ACCESS_OK) may be one that cannot, and a
+# run again reuses it, so the run says so. With a token from GH_TOKEN, that read
+# was the token's, not the stored sign-in's.
 # shellcheck disable=SC2329  # run from _on_exit, a trap
 _early_end_advice() {
+    if [[ "$ACCESS_OK" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        warn "This run could not confirm that the session can read $APP_SLUG."
+        if [[ "$DID_LOGIN" != 1 ]] && _release_not_on_key; then
+            warn "The release in ~/rso/current fetches over HTTPS with it: keep it if GitHub could not be"
+            warn "reached. If its account has no access, a run again reuses it and stops at the same check."
+            _logout_advice "In that case, remove it with:"
+        else
+            _logout_advice "Remove it with:"
+        fi
+        return 0
+    fi
     if ! _release_not_on_key; then
         _logout_advice "Remove it with:"
         return 0
@@ -2815,7 +2847,7 @@ new_install() {
     local probe="$CUR/scripts/setup_terminal_deploy_key.sh"
     [[ -f "$probe" ]] || probe="$APP_DIR/scripts/setup_terminal_deploy_key.sh"
     provision_deploy_key "$APP_DIR" \
-        "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current$(_vf "$probe") (once the install has finished)"
+        "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current$(_vf "$probe")  # once the install has finished"
     if [[ "$ROLE" == "standalone" && "$SSH_VERIFIED" == 1 ]]; then
         # The standalone installer needs no GitHub credentials once origin is
         # the deploy key (its git runs through origin), so the token leaves now
