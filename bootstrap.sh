@@ -142,7 +142,9 @@ NVME_DROP_MODELS=(KC3000 NM620)
 
 DID_LOGIN=0          # this run created the GitHub session
 SIGNIN_REACHED=0     # this run created or reused a GitHub session
+SIGNIN_OK=0          # GitHub accepted the session it reused, or this run's sign-in finished (github_signin)
 ACCESS_OK=0          # that session read the app repository in this run (github_signin's check)
+GH_HAS_AUTH_TOKEN="" # this gh has `gh auth token`: yes or no, once _gh_has_auth_token has asked
 SSH_VERIFIED=0       # the deploy key reached the app repository in this run
 KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself (an admin's)
 REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
@@ -373,6 +375,7 @@ github_signin() {
     SIGNIN_REACHED=1
     if gh auth status --hostname github.com >/dev/null 2>&1; then
         info "already signed in to GitHub -- reusing that session"
+        SIGNIN_OK=1
     else
         echo
         info "One-time GitHub sign-in: a one-time code and a URL appear below."
@@ -392,6 +395,7 @@ github_signin() {
         GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web </dev/null \
             || die "GitHub sign-in failed. Your account needs access to $APP_SLUG."
         DID_LOGIN=1
+        SIGNIN_OK=1
         _log "signed in to GitHub with a device code"
     fi
     # Let plain git use gh's credentials (the clone runs over https).
@@ -430,6 +434,19 @@ _gh_revokes_on_logout() {
     local help
     help="$(gh auth logout --help </dev/null 2>&1 || true)"
     [[ "$help" == *--no-revoke* ]]
+}
+
+# _gh_has_auth_token: this gh has `gh auth token` (GitHub CLI 2.17 and later),
+# which reads a stored sign-in without asking GitHub. Ubuntu 22.04's apt gh,
+# 2.4.0, does not. Asked once, from gh auth --help's list of commands.
+_gh_has_auth_token() {
+    if [[ -z "$GH_HAS_AUTH_TOKEN" ]]; then
+        local help
+        help="$(gh auth --help </dev/null 2>&1 || true)"
+        GH_HAS_AUTH_TOKEN=no
+        if grep -qE '^[[:space:]]+token:' <<<"$help"; then GH_HAS_AUTH_TOKEN=yes; fi
+    fi
+    [[ "$GH_HAS_AUTH_TOKEN" == yes ]]
 }
 
 # _keep_token: signing out must not revoke the token on GitHub, because it added
@@ -484,11 +501,16 @@ _key_tied_warning() {
 
 # _stored_signin: a sign-in is stored on this computer, apart from any token in
 # GH_TOKEN or GITHUB_TOKEN (which gh's commands use instead while it is set).
-# gh auth token reads gh's own configuration and asks GitHub nothing (gh 2.23,
-# Bookworm's, has it), so the answer holds when GitHub cannot be reached, where
-# gh auth status, which checks the token with GitHub, fails.
+# gh auth token reads gh's own configuration and asks GitHub nothing, so the
+# answer holds when GitHub cannot be reached, where gh auth status, which checks
+# the token with GitHub, fails. A gh without it (before 2.17) gets gh auth
+# status, as before: right while GitHub can be reached.
 _stored_signin() {
-    env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com >/dev/null 2>&1
+    if _gh_has_auth_token; then
+        env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com >/dev/null 2>&1
+    else
+        env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --hostname github.com >/dev/null 2>&1
+    fi
 }
 
 # _env_token_note: a token from GH_TOKEN or GITHUB_TOKEN is never stored here,
@@ -976,8 +998,10 @@ finish_auth() {
         if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
             _env_token_note
             if _stored_signin; then
+                # This run used the token, not that sign-in, so it says only what
+                # fetches with it, not that it works.
                 warn "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"
-                warn "over HTTPS, and its updates use it."
+                warn "over HTTPS with it."
                 _point_at_key_line
                 _env_logout_advice "Then sign that session out with:"
             else
@@ -1038,8 +1062,8 @@ finish_auth() {
                 _remove_gh_git_helpers
             else
                 if [[ -d "$CUR/.git" ]]; then
-                    warn "The GitHub session stored on this computer stays: this computer fetches over HTTPS,"
-                    warn "and its updates use it."
+                    warn "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"
+                    warn "over HTTPS with it."
                 else
                     warn "The GitHub session stored on this computer stays: the checkout in $APP_DIR"
                     warn "fetches over HTTPS with it."
@@ -2722,10 +2746,22 @@ _bootstrap_traps() {
 # still on this box, unless the release fetches over HTTPS through it: then its
 # updates need it until the release points at the key. A sign-in that did not
 # read the app repository in this run (ACCESS_OK) may be one that cannot, and a
-# run again reuses it, so the run says so. With a token from GH_TOKEN, that read
-# was the token's, not the stored sign-in's.
+# run again reuses it, so the run says so. One that GitHub did not accept at the
+# sign-in step (SIGNIN_OK), revoked or out of reach, was not used, and a run
+# again signs in anew. With a token from GH_TOKEN, those checks were the
+# token's, not the stored sign-in's.
 # shellcheck disable=SC2329  # run from _on_exit, a trap
 _early_end_advice() {
+    if [[ "$SIGNIN_OK" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        warn "This run did not use it: GitHub rejected it, or could not be reached."
+        if _release_not_on_key; then
+            warn "The release in ~/rso/current fetches over HTTPS with it: keep it if GitHub could not be reached."
+            _logout_advice "Otherwise, remove it with:"
+        else
+            _logout_advice "Remove it with:"
+        fi
+        return 0
+    fi
     if [[ "$ACCESS_OK" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         warn "This run could not confirm that the session can read $APP_SLUG."
         if [[ "$DID_LOGIN" != 1 ]] && _release_not_on_key; then
@@ -2741,7 +2777,7 @@ _early_end_advice() {
         _logout_advice "Remove it with:"
         return 0
     fi
-    warn "The release in ~/rso/current fetches over HTTPS, and its updates use that session."
+    warn "The release in ~/rso/current fetches over HTTPS with that session."
     if [[ -f "$DEPLOY_KEY" ]]; then
         _point_at_key_line "Once the deploy key works, point the release at it with:"
         _logout_advice "Then remove the session with:"
