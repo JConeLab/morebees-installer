@@ -262,6 +262,7 @@ GH_HELPERS_FILE=""   # ... in the file that setup-git writes (_gh_git_config_fil
 GH_HELPERS_FILE_NEW=0 # ... which did not exist yet
 GH_HELPER_GITHUB=""  # ... github.com's, as _gh_helper_record gives them
 GH_HELPERS_COPY=""   # ... and, on the --inventory route, a byte copy of that file (_restore_gh_git_helpers)
+GH_PUTBACK_TMP=""    # ... and the file _gh_put_back_copy writes beside it, until renamed over it
 GH_HELPER_GIST=""    # ... gist.github.com's, the same way
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -332,12 +333,23 @@ _install_line() {
     if [[ "$NVME_FORCE" == 1 && " $opts " != *" --add-nvme-power-settings "* ]]; then
         opts="$opts --add-nvme-power-settings"
     fi
-    local a without=""
+    local i words="" without=""
     if [[ " $opts " == *" --only "* ]]; then
-        # An installer that can reinstall refuses --reinstall with --only.
-        for a in ${ARGS[@]+"${ARGS[@]}"}; do
-            case "$a" in --reinstall | --reinstall=*) without=" without its --reinstall option," ;; esac
+        # An installer that can reinstall refuses --reinstall with --only: name
+        # its words (a value given as the next word goes with it).
+        for ((i = 0; i < ${#ARGS[@]}; i++)); do
+            case "${ARGS[i]}" in
+                --reinstall=*) words="${words:+$words }${ARGS[i]}" ;;
+                --reinstall)
+                    words="${words:+$words }--reinstall"
+                    if [[ -n "${ARGS[i+1]:-}" && "${ARGS[i+1]}" != -* ]]; then
+                        words="$words ${ARGS[i+1]}"
+                        i=$((i + 1))
+                    fi
+                    ;;
+            esac
         done
+        [[ -z "$words" ]] || without=" without $words,"
     fi
     if [[ ${#ARGS[@]} -eq 0 && "$ROLE" != terminal
           && -z "${RSO_GIT_REF:-}${RSO_APP_REPO:-}${RSO_KEY_REGISTRAR:-}${RSO_KEY_REGISTRAR_REPO:-}" \
@@ -483,9 +495,15 @@ github_signin() {
         # --inventory leaves a sign-in that was here as it found it, and a new one
         # would replace it (gh keeps one per host): GitHub did not accept it now,
         # or could not be reached.
-        refuse "GitHub did not accept the GitHub sign-in stored on this computer, or could not be reached." \
-            "--inventory does not sign in over it. Run it again later, or sign that one out first:" \
-            "gh auth logout --hostname github.com. Nothing was changed."
+        warn "GitHub did not accept the GitHub sign-in stored on this computer, or could not be reached."
+        warn "--inventory does not sign in over it, since a new sign-in would replace that one."
+        if _release_not_on_key; then
+            refuse "The release in ~/rso/current fetches over HTTPS with it, so it stays: run --inventory" \
+                "again once GitHub accepts it. Nothing was changed."
+        fi
+        warn "Run it again later; or remove that sign-in, then run it again."
+        _logout_advice "To remove it:"
+        refuse "Nothing was changed."
     elif [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh auth status checked the token, and gh refuses to sign in while one
         # is set: name the token, and offer no sign-in.
@@ -642,15 +660,22 @@ _gh_helpers_only_change() {
 }
 
 # _gh_put_back_copy: GH_HELPERS_COPY's bytes over GH_HELPERS_FILE, through a file
-# beside it that keeps its mode, renamed over it.
+# beside it that keeps its mode, renamed over it: only if, checked just before the
+# rename, the file still differs from the copy in gh's lines alone, and git does
+# not hold its lock (<file>.lock, through which git config writes it).
 _gh_put_back_copy() {
     local tmp
-    tmp="$(mktemp "$(dirname -- "$GH_HELPERS_FILE")/.gitconfig.morebees.XXXXXX" 2>/dev/null)" || return 1
+    GH_PUTBACK_TMP="$(mktemp "$(dirname -- "$GH_HELPERS_FILE")/.gitconfig.morebees.XXXXXX" 2>/dev/null)" \
+        || { GH_PUTBACK_TMP=""; return 1; }
+    tmp="$GH_PUTBACK_TMP"
     if cp -p -- "$GH_HELPERS_FILE" "$tmp" 2>/dev/null && cat -- "$GH_HELPERS_COPY" > "$tmp" 2>/dev/null \
+            && _gh_helpers_only_change && [[ ! -e "$GH_HELPERS_FILE.lock" ]] \
             && mv -f -- "$tmp" "$GH_HELPERS_FILE" 2>/dev/null; then
+        GH_PUTBACK_TMP=""
         return 0
     fi
     rm -f "$tmp"
+    GH_PUTBACK_TMP=""
     return 1
 }
 
@@ -678,11 +703,17 @@ _restore_gh_git_helper() {
 
 _restore_gh_git_helpers() {
     [[ "$GH_HELPERS_SAVED" == 1 ]] || return 0
+    # A put-back cut short (a signal between its write and its rename; this is
+    # then _on_exit's pass) left its file beside the config.
+    if [[ -n "$GH_PUTBACK_TMP" ]]; then
+        rm -f "$GH_PUTBACK_TMP"
+        GH_PUTBACK_TMP=""
+    fi
     if [[ -n "$GH_HELPERS_COPY" ]]; then
         # Unchanged since the copy: nothing is written. Only gh's lines changed
         # (the usual case): the copy's bytes go back, every line where it was.
         # Otherwise, the keys one by one.
-        if cmp -s "$GH_HELPERS_COPY" "$GH_HELPERS_FILE" || { _gh_helpers_only_change && _gh_put_back_copy; }; then
+        if cmp -s "$GH_HELPERS_COPY" "$GH_HELPERS_FILE" || _gh_put_back_copy; then
             rm -f "$GH_HELPERS_COPY"
             GH_HELPERS_COPY=""
             _log "the git config file is as github_signin found it, byte for byte"

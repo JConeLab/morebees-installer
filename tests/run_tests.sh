@@ -4622,8 +4622,8 @@ for r in "--reinstall keep" "--reinstall=keep"; do
     fresh_sandbox
     # shellcheck disable=SC2086  # "--reinstall keep" goes as its two words
     run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 -- --standalone $r
-    check "... $r, interrupted after phase 70's cutover: the --only advice says to leave --reinstall out (the installer refuses it with --only)" \
-        eval 'rc_is 130 && out_has "the same command again, without its --reinstall option, with --only 75,80,90 at its end"'
+    check "... $r, interrupted after phase 70's cutover: the --only advice names the words to leave out (the installer refuses --reinstall with --only)" \
+        eval 'rc_is 130 && out_has "the same command again, without $r, with --only 75,80,90 at its end"'
     done_sb
 done
 unfinished_sandbox
@@ -4837,7 +4837,27 @@ ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 touch "$CUR_SB/gh_session"
 run_bootstrap STUB_GH_SESSION_REVOKED=1 -- --standalone --inventory
 check "--inventory with a sign-in stored here that GitHub does not accept: refused, and no sign-in over it" \
-    eval 'rc_is 3 && out_has "--inventory does not sign in over it." && no_event "gh auth login" && no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && no_event "installer ran"'
+    eval 'rc_is 3 && out_has "--inventory does not sign in over it, since a new sign-in would replace that one." && no_event "gh auth login" && no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && no_event "installer ran"'
+check "... and the command that removes it, as the other routes give it" \
+    eval 'out_before "Run it again later; or remove that sign-in, then run it again." "To remove it: gh auth logout --hostname github.com"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_SESSION_REVOKED=1 STUB_GH_REVOKES=1 -- --standalone --inventory
+check "... on a gh that revokes when it signs out: --no-revoke, which keeps any deploy key that sign-in added" \
+    eval 'rc_is 3 && out_has "To remove it: gh auth logout --hostname github.com --no-revoke" && test -f "$CUR_SB/gh_session"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_SESSION_REVOKED=1 -- --standalone --inventory
+check "... with ~/rso/current fetching over HTTPS with that sign-in: it stays, and no command removes it" \
+    eval 'rc_is 3 && out_has "The release in ~/rso/current fetches over HTTPS with it, so it stays" && out_hasnt "gh auth logout" && test -f "$CUR_SB/gh_session" && no_event "gh auth login"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.0 no
@@ -4903,6 +4923,7 @@ if (
         -e '/^_restore_gh_git_helpers() {/,/^}/p' -e '/^_gh_helpers_only_change() {/,/^}/p' \
         -e '/^_gh_put_back_copy() {/,/^}/p' "$SCRIPT")"
     _log() { :; }
+    GH_PUTBACK_TMP=""   # a global of the bootstrap's, as it starts
     t="$(mktemp -d)"
     trap 'rm -rf "$t"' EXIT
     export HOME="$t/h" XDG_CONFIG_HOME="$t/h/.config" GIT_CONFIG_NOSYSTEM=1 TMPDIR="$t/tmp"
@@ -5012,10 +5033,33 @@ b; }; f"
     { [ -L "$HOME/.gitconfig" ] && cmp -s "$t/before" "$t/dotfiles/gitconfig"; } \
         || fail "the symlinked file: no longer a link, or not as before: $(cat "$t/dotfiles/gitconfig")"
     left_nothing "a symlinked file"
+    # git holding the file's lock (git config writes through <file>.lock): the copy
+    # is not put back over it (key by key, git config then waits for no one and
+    # changes nothing either).
+    rm -f "$HOME/.gitconfig"
+    printf '[credential "https://github.com"]\n\thelper = other\n' > "$HOME/.gitconfig"
+    _save_gh_git_helpers; setup_git
+    cp "$HOME/.gitconfig" "$t/after_setup"
+    : > "$HOME/.gitconfig.lock"
+    _restore_gh_git_helpers 2>/dev/null
+    { cmp -s "$t/after_setup" "$HOME/.gitconfig" && [ -e "$HOME/.gitconfig.lock" ]; } \
+        || fail "git's lock held: the copy was put back over it"
+    rm -f "$HOME/.gitconfig.lock"
+    left_nothing "git's lock"
+    # A put-back cut short (a signal between its write and its rename) left its
+    # file beside the config: the next restore, _on_exit's, removes it.
+    printf '[credential "https://github.com"]\n\thelper = other\n' > "$HOME/.gitconfig"
+    cp "$HOME/.gitconfig" "$t/before"
+    _save_gh_git_helpers; setup_git
+    GH_PUTBACK_TMP="$HOME/.gitconfig.morebees.cutshort"
+    cp "$HOME/.gitconfig" "$GH_PUTBACK_TMP"
+    _restore_gh_git_helpers
+    cmp -s "$t/before" "$HOME/.gitconfig" || fail "after a put-back cut short: not as before: $(cat "$HOME/.gitconfig")"
+    left_nothing "a put-back cut short"
 ); then
-    echo "  ok  - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file)"; PASS=$((PASS + 1))
+    echo "  ok  - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file, git's lock, a put-back cut short)"; PASS=$((PASS + 1))
 else
-    echo "  FAIL - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file)"; FAIL=$((FAIL + 1))
+    echo "  FAIL - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file, git's lock, a put-back cut short)"; FAIL=$((FAIL + 1))
 fi
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (

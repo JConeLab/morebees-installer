@@ -177,19 +177,24 @@ when the Pi's own deploy key cannot fetch the release it needs.
   installs no package, and leaves GitHub as it found it. A sign-in it needed is
   signed out at the end, one that was already there stays, and gh's git settings
   go back as they were: the file byte for byte when only gh's lines changed in
-  it, and otherwise (a symlinked file, which is not copied, for example) gh's
-  two keys get their values back, where a line can move within the file. It does
-  not sign in over a sign-in stored on the computer that GitHub refused or could
-  not be reached with: it stops with exit 3 and says to run it again later, or
-  to sign that one out first. When a sign-in that was already there cannot read
-  the app repository, the refusal is followed by the command that removes it. It
-  goes on its own (or with `--verbose`), as the installer requires, and `--help`
-  wins over it, whatever else is given: the bootstrap leaves `--inventory` out,
-  and the installed release's installer prints its help. With any other option,
-  or with `--add-nvme-power-settings` (it skips the NVMe check), the run stops
-  with exit 3; `--no-nvme-power-settings` is accepted and changes nothing. The
-  installer that answers is the one a full run would use, run as you, never as
-  root: the installed release's, when a full run would reinstall that release
+  it, and otherwise (a symlinked file, which is not copied; one another program
+  changed meanwhile; an empty `[credential "https://github.com"]` section; a
+  last line without a newline) gh's two keys get their values back, where a line
+  can move within the file, an empty section goes and the last line ends with a
+  newline. It does not sign in over a sign-in stored on the computer that GitHub
+  refused or could not be reached with: it stops with exit 3 and says to run it
+  again later, or to remove that sign-in first, with the command (`--no-revoke`
+  where gh revokes, so that no deploy key it added goes); when `~/rso/current`
+  updates over HTTPS with that sign-in, it says that the sign-in stays. When a
+  sign-in that was already there cannot read the app repository, the refusal is
+  followed by the command that removes it. It goes on its own (or with
+  `--verbose`), as the installer requires, and `--help` wins over it, whatever
+  else is given: the bootstrap leaves `--inventory` out, and the installed
+  release's installer prints its help. With any other option, or with
+  `--add-nvme-power-settings` (it skips the NVMe check), the run stops with exit
+  3; `--no-nvme-power-settings` is accepted and changes nothing. The installer
+  that answers is the one a full run would use, run as you, never as root: the
+  installed release's, when a full run would reinstall that release
   (`~/rso/current` at a tag, no other `RSO_GIT_REF`, no unfinished reinstall of
   another release) and its installer has `--inventory` (the first is planned for
   v0.5.2); otherwise the target release's, chosen as for a full run (below),
@@ -232,17 +237,17 @@ when the Pi's own deploy key cannot fetch the release it needs.
   before an `--only` run or a reinstall hands off.
 - On a Pi with no finished install (a new Pi, or one whose install stopped part
   way), `--reinstall delete` (and a `--reinstall` with no value, or a value
-  other than keep or delete), `--confirm-delete` and `--inventory` have nothing
-  to act on: the bootstrap refuses them with exit 3 before it signs in,
-  downloads MoreBees or sets up a deploy key, names each one given (for a
-  `--reinstall` with no value it takes, it also says that it takes keep or
-  delete), and says to run the one-line command without them. `--reinstall keep`
-  is passed on there: an installer that can reinstall (the first is planned for
-  v0.5.2) ignores it, and an older one stops with "Unknown option" after the
-  bootstrap's own steps. Before it hands over to a new Pi's installer, the
-  bootstrap says what it changed itself (tools it installed, a sign-in, the
-  setup copy, the deploy key's steps), and that what the installer reports
-  covers only the installer.
+  other than keep or delete), `--confirm-delete` and `--inventory` (with
+  `--help` too) have nothing to act on: the bootstrap refuses them with exit 3
+  before it signs in, downloads MoreBees or sets up a deploy key, names each one
+  given (for a `--reinstall` with no value it takes, it also says that it takes
+  keep or delete), and says to run the one-line command without them.
+  `--reinstall keep` is passed on there: an installer that can reinstall (the
+  first is planned for v0.5.2) ignores it, and an older one stops with "Unknown
+  option" after the bootstrap's own steps. Before it hands over to a new Pi's
+  installer, the bootstrap says what it changed itself (tools it installed, a
+  sign-in, the setup copy, the deploy key's steps), and that what the installer
+  reports covers only the installer.
 
 ## A Raspberry Pi 5 that starts from an NVMe drive
 
@@ -553,9 +558,9 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   bootstrap prints how to sign it out later.
 - `--inventory` follows its own rule: it leaves GitHub as it found it. The
   sign-in it made, only to download the release whose installer answers, is
-  signed out at its end, whatever that release fetches over; a sign-in that was
-  already there stays (see `--inventory` in [A Raspberry Pi that already has
-  MoreBees](#a-raspberry-pi-that-already-has-morebees)).
+  signed out at its end, even when the release in `~/rso/current` fetches over
+  HTTPS; a sign-in that was already there stays (see `--inventory` in
+  [A Raspberry Pi that already has MoreBees](#a-raspberry-pi-that-already-has-morebees)).
 
 ## Security notes
 
