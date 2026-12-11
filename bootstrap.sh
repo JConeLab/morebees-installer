@@ -2751,8 +2751,9 @@ _blocked_note() {
 }
 
 # installer_busy_check: before every --only hand-off, not only for the phases
-# busy_check covers: an installer released before the lock (the app's phase 11)
-# cannot keep a second one out, so an installer that runs now stops this run.
+# busy_check covers, and before a full run on a Pi with a reinstall's journal:
+# an installer released before the lock (the app's phase 11) cannot keep a
+# second one out, so an installer that runs now stops this run.
 installer_busy_check() {
     BOOTSTRAP_STEP="installer-check"
     _installer_activity || return 0
@@ -3467,6 +3468,12 @@ main() {
                 fi
                 if _has_info_flag "$@"; then
                     installed_info_run "$@"
+                fi
+                # A reinstall that has not finished, with an installer still
+                # running (that reinstall, most likely): stop before a sign-in,
+                # the key steps or the NVMe boot line, as --only does (B3).
+                if [[ "$JOURNAL" == 1 ]]; then
+                    installer_busy_check
                 fi
                 # Before the release is chosen: that may sign in or make a copy.
                 nvme_power_check "$@"

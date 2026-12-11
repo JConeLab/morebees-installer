@@ -4008,6 +4008,42 @@ run_bootstrap -- --standalone
 check "unset: not passed" eval 'rc_is 0 && call_has "RSO_KEEP_BUILD_CLONE=<unset>"'
 done_sb
 
+echo "141. a reinstall that has not finished, with v0.5.1's key steps: a full run while an installer runs, and a key set up on the temporary copy only"
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+write_journal v0.5.1
+echo "999 sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh --reinstall delete" > "$CUR_SB/ps.txt"
+run_bootstrap -- --standalone
+check "a full run while the reinstall's installer runs: exit 3, before any sign-in or the installer" \
+    eval 'rc_is 3 && no_event "installer ran" && no_event "gh auth login" && out_has "pid 999: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"'
+check "... and it says nothing was changed" out_has "Wait for it to end, then run this again. Nothing was changed."
+done_sb
+# A Delete stopped in its trash step, after the switch: ~/rso/current is the
+# journal's target, and the old release and the old setup copy are in a trash
+# folder. The Pi's key does not work, so the run signs in and sets one up.
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+h="$CUR_SB/home"
+sgit clone -q "git@github-rso:JConeLab/RenAndStimPi.git" "$h/rso/releases/v0.5.1"
+sgit -C "$h/rso/releases/v0.5.1" checkout -q --detach v0.5.1
+ln -sfn "$h/rso/releases/v0.5.1" "$h/rso/current"
+write_journal v0.5.1
+trash="$h/.morebees-trash-20261210T120000Z-42"
+mkdir -p "$trash" "$h/rso/.morebees-trash-20261210T120000Z-42"
+mv "$h/projects/RenAndStimPi" "$trash/00"
+mv "$h/rso/releases/v0.5.0" "$h/rso/.morebees-trash-20261210T120000Z-42/01"
+setup_origin="$(sgit -C "$trash/00" remote get-url origin)"
+release_origin="$(sgit -C "$h/rso/.morebees-trash-20261210T120000Z-42/01" remote get-url origin)"
+rm "$CUR_SB/alias.git"
+run_bootstrap RSO_KEY_REGISTRAR=0 STUB_GH_ADMIN=false -- --standalone
+check "routed to the journal's target, the key steps on the temporary copy" \
+    eval 'call_has "RSO_GIT_REF=v0.5.1" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --key-only$" "$CUR_SB/events.log"'
+check "... no key step on ~/rso or ~/projects" \
+    eval '! grep -q "^deploy-key setup --repo $CUR_SB/home/\(rso\|projects\)" "$CUR_SB/events.log"'
+check "... no new setup copy made, and the trashed copies keep their origins" \
+    eval '[ ! -e "$h/projects/RenAndStimPi" ] && test "$(sgit -C "$trash/00" remote get-url origin)" = "$setup_origin" && test "$(sgit -C "$h/rso/.morebees-trash-20261210T120000Z-42/01" remote get-url origin)" = "$release_origin"'
+done_sb
+
 echo
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]
