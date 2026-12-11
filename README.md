@@ -145,30 +145,33 @@ when the Pi's own deploy key cannot fetch the release it needs.
   from before v0.5.1 have no lock of their own, so a second installer would run
   beside the first. When one runs, it stops with nothing changed and names it.
 - **A reinstall that has not finished.** A reinstall (from v0.5.2, planned)
-  records its steps in `/var/lib/morebees/reinstall-run.json` and turns the
-  launchers into maintenance stubs until it ends; a power cut or a killed run
-  leaves both, and the next run of an installer that can reinstall finishes or
-  undoes it. While that journal is there, the bootstrap refuses `--only` (the
-  phases of a release cannot run over an unfinished reinstall), and a full run is
-  routed as on a provisioned Pi whatever `~/rso/current` and `/etc/rso/role` look
-  like (a power cut can leave the role file empty), to the release the journal
-  names, unless `RSO_GIT_REF` names another; that release, named by the journal
-  or by `RSO_GIT_REF` (as the maintenance stub advises), is not refused as older
-  than the installed one. While an installer runs (that reinstall, most likely),
-  the full run stops too, with nothing changed, before any sign-in or key step.
-  When a standalone run is refused on a Pi with the journal or a stub, the
-  refusal also says how that reinstall ends: with maintenance stubs, that
-  MoreBees stays blocked until then; with a journal and no stub (a reinstall
-  stopped after MoreBees runs again), that the one-line command runs no `--only`
-  until then. Only the refusal of the two opposite NVMe flags, which comes before
-  the Pi is read, has no such note.
+  records its steps in `/var/lib/morebees/reinstall-run.json` and, for most of
+  its run, turns the launchers into maintenance stubs; a power cut or a killed
+  run leaves the journal, with the stubs if they were in place, and the next run
+  of an installer that can reinstall finishes or undoes it. While that journal
+  is there, the bootstrap refuses `--only` (the phases of a release cannot run
+  over an unfinished reinstall), and a full run is routed as on a provisioned Pi
+  whatever `~/rso/current` and `/etc/rso/role` look like (a power cut can leave
+  the role file empty), to the release the journal names, unless `RSO_GIT_REF`
+  names another; that release, named by the journal or by `RSO_GIT_REF` (as the
+  maintenance stub advises), is not refused as older than the installed one.
+  While an installer runs (that reinstall, most likely), the full run stops too,
+  with nothing changed, before any sign-in or key step. When a standalone run is
+  refused on a Pi with the journal or a stub, the refusal also says how that
+  reinstall ends: with maintenance stubs, that MoreBees stays blocked until
+  then; with a journal and no stub (the reinstall had not yet put the stubs in
+  place, or had already taken them away), that the one-line command runs no
+  `--only` until then. Only the refusal of the two opposite NVMe flags, which
+  comes before the Pi is read, has no such note.
 - **`--help` or `--dry-run`** without `--only` runs the installed release's
   installer with your arguments, as you and not as root: it prints its help or
-  its plan and changes nothing. On a Pi with an unfinished reinstall it first says
-  which release a full run with the same `RSO_GIT_REF` hands the Pi to instead:
-  `RSO_GIT_REF`'s, else the one the journal names, else the release a full run
-  picks. For `RSO_GIT_REF`'s, and for the one a full run picks, it also says when
-  a full run would stop instead, with nothing changed.
+  its plan and changes nothing. On a Pi with an unfinished reinstall it first
+  says which release a full run with the same `RSO_GIT_REF` hands the Pi to
+  instead: `RSO_GIT_REF`'s, else the one the journal names, else the release a
+  full run picks. For `RSO_GIT_REF`'s, when it names another release than the
+  journal's, and for the one a full run picks, it also says when a full run
+  would stop instead, with nothing changed. While an installer runs, it lists
+  that installer and says that a full run stops until it ends.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -690,17 +693,17 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 - **"A reinstall has not finished on this Pi"** or **"MoreBees stays blocked"**:
   a reinstall was stopped part way (a power cut, or a run stopped early), or is
   still running. Until it is finished or undone, the bootstrap runs no `--only`,
-  and MoreBees' launchers stay maintenance stubs unless the reinstall got past
-  the point where MoreBees runs again. When the bootstrap lists an installer
-  that is running, let it end first. Then run the install line again, without
-  `--only` (and without an `RSO_GIT_REF` that names another release): the
-  release that started the reinstall finishes it, or puts the previous
-  installation back. When its journal cannot be read, the release a full run
-  picks does that (the installed one when its installer can reinstall, otherwise
-  the newest). When the release that started it no longer exists (the bootstrap
-  says so), put `RSO_GIT_REF=<a release tag whose installer can reinstall>`
-  before `bash` in the install line: that release's installer finishes or undoes
-  it instead.
+  and MoreBees' launchers stay maintenance stubs if the reinstall had put them
+  in place (it does so early, and takes them away near its end). When the
+  bootstrap lists an installer that is running, let it end first. Then run the
+  install line again, without `--only` (and without an `RSO_GIT_REF` that names
+  another release): the release that started the reinstall finishes it, or puts
+  the previous installation back. When its journal cannot be read, the release a
+  full run picks does that (the installed one when its installer can reinstall,
+  otherwise the newest). When the release that started it no longer exists (the
+  bootstrap says so), put `RSO_GIT_REF=<a release tag whose installer can
+  reinstall>` before `bash` in the install line: that release's installer
+  finishes or undoes it instead.
 - **"the downloaded bootstrap.sh does not match its pinned SHA-256"** (the install
   line) or **`sha256sum: WARNING: 1 computed checksum did NOT match`** (the long
   line): the download is not the pinned file, and nothing was run. Run the line
@@ -708,21 +711,21 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 - **A Pi 5's NVMe drive disconnects** (`nvme nvme0: controller is down` in
   `journalctl -k`, and the Pi can no longer write to its disk): restart the Pi.
   If the bootstrap has not yet said "MoreBees is already installed on this Pi",
-  run the install line again with `--add-nvme-power-settings`, or answer
-  `y` when the bootstrap asks: it adds the NVMe power settings to the boot line
-  and stops with status 5; restart the Pi again and run the same command once
-  more. Once it says so, close MoreBees, then run the install line with
-  `--only 10 --add-nvme-power-settings`: the bootstrap adds the
-  settings and stops with status 5 before phase 10 runs, so nothing is
-  reinstalled, and after the restart nothing more is needed. When the line has
-  them already, nothing is added and phase 10 (the system packages) runs again,
-  which installs nothing new: it refreshes the package lists and finds its
-  packages installed. On a Pi where a reinstall has not finished, `--only` is
-  refused: run the install line with `--add-nvme-power-settings` and without
-  `--only`; it adds the settings and stops with status 5 before it hands the Pi
-  over, and after the restart the install line, run again, finishes the
-  reinstall. To undo the settings, see
-  [A Raspberry Pi 5 that starts from an NVMe drive](#a-raspberry-pi-5-that-starts-from-an-nvme-drive).
+  run the install line again with `--add-nvme-power-settings`, or answer `y`
+  when the bootstrap asks: it adds the NVMe power settings to the boot line and
+  stops with status 5; restart the Pi again and run the same command once more.
+  Once it says so, close MoreBees, then run the install line with `--only 10
+  --add-nvme-power-settings`: the bootstrap adds the settings and stops with
+  status 5 before phase 10 runs, so nothing is reinstalled, and after the
+  restart nothing more is needed. When the line has them already, nothing is
+  added and phase 10 (the system packages) runs again, which installs nothing
+  new: it refreshes the package lists and finds its packages installed. On a Pi
+  where a reinstall has not finished, `--only` is refused: run the install line
+  with `--add-nvme-power-settings` and without `--only`; it adds the settings
+  where this Pi needs them and stops with status 5 before it hands the Pi over,
+  and after the restart the install line, run again, finishes the reinstall. To
+  undo the settings, see [A Raspberry Pi 5 that starts from an NVMe
+  drive](#a-raspberry-pi-5-that-starts-from-an-nvme-drive).
 
 ## For maintainers
 

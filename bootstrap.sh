@@ -250,6 +250,7 @@ JOURNAL_T=""         # ... and the release it installs, when the journal says
 STUBBED=0            # a launcher is a reinstall's maintenance stub
 INSTALLER_ACTIVITY=() # what _installer_activity found: the lock's holder, installer processes
 ACTIVITY_SHOWN=0     # this run has already printed INSTALLER_ACTIVITY
+ONLY_REFUSED=0       # unfinished_reinstall_only's refusal named the unfinished reinstall (_blocked_note)
 JOURNAL_T_REFUSED=0  # the same run again would stop the same way (the journal's target refused, or the card on a Pi with a journal or a stub): _blocked_note names RSO_GIT_REF
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -2903,8 +2904,9 @@ _show_activity() {
 
 # _blocked_note: on a Pi where a reinstall left its journal or a maintenance
 # stub, a refusal also says how that reinstall ends: with a stub, that MoreBees
-# stays blocked until then; with a journal and no stub (a reinstall stopped past
-# the point where MoreBees runs again), that --only waits for it.
+# stays blocked until then; with a journal and no stub (the reinstall had not
+# yet put the stubs in place, or had already taken them away), that --only
+# waits for it, unless the refusal (--only's) has just said so.
 _blocked_note() {
     local via="" still="MoreBees is still blocked"
     [[ "$JOURNAL" == 1 || "$STUBBED" == 1 ]] || return 0
@@ -2915,8 +2917,10 @@ _blocked_note() {
         warn "MoreBees stays blocked until an installer that can reinstall finishes or undoes the"
         warn "reinstall that has not finished here${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: its launchers stay maintenance stubs until then."
     else
-        warn "A reinstall has not finished here${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: until an installer that can reinstall"
-        warn "finishes or undoes it, the one-line command runs no --only."
+        if [[ "$ONLY_REFUSED" != 1 ]]; then
+            warn "A reinstall has not finished on this Pi${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: until an installer that can reinstall"
+            warn "finishes or undoes it, the one-line command runs no --only."
+        fi
         still="that reinstall has still not finished"
     fi
     if [[ ${#INSTALLER_ACTIVITY[@]} -gt 0 ]]; then
@@ -2959,8 +2963,9 @@ unfinished_reinstall_only() {
     if [[ "$NVME_FORCE" == 1 ]]; then
         # nvme_power_check runs before a full run's hand-off, so the settings still go in first.
         nvme=("To add the NVMe power settings first, keep --add-nvme-power-settings and leave out --only:"
-              "that run adds them and stops for a restart before it hands the Pi over.")
+              "that run adds them where this Pi needs them, and stops for a restart, before it hands the Pi over.")
     fi
+    ONLY_REFUSED=1
     refuse "A reinstall has not finished on this Pi${JOURNAL_RUN:+ (run $JOURNAL_RUN)}, so --only is not run:" \
            "that reinstall must be finished or undone first. Nothing was changed." ${nvme[@]+"${nvme[@]}"}
 }
@@ -3759,7 +3764,8 @@ main() {
                         [[ -z "$cond" ]] || warn "$cond"
                         # A full run checks for one first (installer_busy_check) and stops until it ends.
                         if _installer_activity; then
-                            warn "A MoreBees installer is running on this Pi now: a full run stops until it ends."
+                            _show_activity
+                            warn "A full run stops until it ends."
                         fi
                     fi
                     installed_info_run "$@"

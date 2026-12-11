@@ -4121,8 +4121,16 @@ done_sb
 installed_sandbox v0.5.0 yes
 write_journal v0.5.0
 run_bootstrap -- --standalone --only 20
-check "a journal and no stub (a reinstall stopped after MoreBees runs again): the note says --only waits, not that MoreBees is blocked" \
-    eval 'rc_is 3 && out_has "A reinstall has not finished here (run 20261210T120000Z-42): until an installer that can reinstall" && out_has "finishes or undoes it, the one-line command runs no --only." && out_hasnt "maintenance stubs until then" && out_hasnt "MoreBees stays blocked"'
+check "a journal and no stub (the stubs not yet in place, or taken away): --only's refusal names the reinstall once, and no word that MoreBees is blocked" \
+    eval 'rc_is 3 && [ "$(grep -c "A reinstall has not finished" "$CUR_SB/out.txt")" = 1 ] && out_has "To finish or undo it, run the one-line command again, without --only" && out_hasnt "maintenance stubs until then" && out_hasnt "MoreBees stays blocked"'
+done_sb
+installed_sandbox v0.4.9 no
+add_release v0.5.0 yes
+write_journal v0.5.0
+rm "$CUR_SB/alias.git"
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone
+check "... and after another refusal: the note says --only waits, and no word that MoreBees is blocked" \
+    eval 'rc_is 3 && out_has "A reinstall has not finished on this Pi (run 20261210T120000Z-42): until an installer that can reinstall" && out_has "finishes or undoes it, the one-line command runs no --only." && out_hasnt "MoreBees stays blocked"'
 done_sb
 installed_sandbox v0.5.0 yes
 write_journal v0.5.0
@@ -4130,7 +4138,7 @@ as_pi5_nvme "$KC3000"
 keep_line
 run_bootstrap -- --standalone --only 10 --add-nvme-power-settings
 check "--only 10 --add-nvme-power-settings: refused with the boot line unchanged, and told how the settings still go in" \
-    eval 'rc_is 3 && line_kept && out_has "To add the NVMe power settings first, keep --add-nvme-power-settings and leave out --only:" && out_has "that run adds them and stops for a restart before it hands the Pi over."'
+    eval 'rc_is 3 && line_kept && out_has "To add the NVMe power settings first, keep --add-nvme-power-settings and leave out --only:" && out_has "that run adds them where this Pi needs them, and stops for a restart, before it hands the Pi over."'
 done_sb
 installed_sandbox v0.5.0 yes
 write_journal v0.5.0
@@ -4300,8 +4308,16 @@ installed_sandbox v0.5.0 yes
 write_journal v0.5.0
 echo "  4242 sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh" > "$CUR_SB/ps.txt"
 run_bootstrap -- --standalone --dry-run
-check "... while an installer runs: it says a full run stops until that installer ends" \
-    eval 'rc_is 0 && out_has "A MoreBees installer is running on this Pi now: a full run stops until it ends."'
+check "... while an installer runs: it lists that installer, and says a full run stops until it ends" \
+    eval 'rc_is 0 && out_before "A MoreBees installer is running on this Pi:" "A full run stops until it ends." && out_has "pid 4242: sudo bash"'
+done_sb
+installed_sandbox v0.5.0 yes
+write_journal v0.5.0
+echo "  4242 sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh" > "$CUR_SB/ps.txt"
+rm "$CUR_SB/home/rso/current/installers/standalone/install_standalone.sh"
+run_bootstrap -- --standalone --dry-run
+check "... and when the refusal that follows (no installer to ask) would list it again: listed once" \
+    eval 'rc_is 3 && [ "$(grep -c "A MoreBees installer is running on this Pi:" "$CUR_SB/out.txt")" = 1 ] && out_has "has no standalone installer to ask"'
 done_sb
 installed_sandbox v0.5.0 yes
 write_journal v0.5.0
@@ -4355,7 +4371,8 @@ echo "999 sudo bash /home/pi/rso/current/installers/standalone/install_standalon
 run_bootstrap -- --standalone --only 40
 check "an install_standalone.sh process: exit 3, the installer not run" eval 'rc_is 3 && no_event "installer ran"'
 check "names the process" out_has "pid 999: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"
-check "no journal and no stub: no word of a blocked MoreBees" out_hasnt "MoreBees stays blocked"
+check "no journal and no stub: no word of a blocked MoreBees or of a reinstall that has not finished" \
+    eval 'out_hasnt "MoreBees stays blocked" && out_hasnt "A reinstall has not finished" && out_hasnt "To finish or undo it"'
 done_sb
 installed_sandbox v0.4.9 no
 mkdir -p "$CUR_SB/run/lock"
@@ -4427,7 +4444,8 @@ done_sb
 installed_sandbox v0.4.9 no
 echo "4321 python3 -m renandstimpi.gui_launcher.app" > "$CUR_SB/ps.txt"
 run_bootstrap -- --standalone --only 75
-check "no stub and no journal: the refusal alone" eval 'rc_is 3 && out_hasnt "MoreBees stays blocked"'
+check "no stub and no journal: the refusal alone" \
+    eval 'rc_is 3 && out_hasnt "MoreBees stays blocked" && out_hasnt "A reinstall has not finished" && out_hasnt "To finish or undo it"'
 done_sb
 
 echo "142. RSO_KEEP_BUILD_CLONE reaches a reinstall's installer"
