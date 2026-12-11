@@ -109,12 +109,13 @@ whose `/etc/rso/role` names another role (a Terminal PC, for example) is not
 reinstalled as a standalone Pi, unless a reinstall's journal is there (below).
 
 A Pi is **provisioned** when `~/rso/current` exists and `/etc/rso/role` says
-`standalone`, the installer's own rule; phase 70 sets up both at its cutover. A Pi
-with an earlier install that is not provisioned is an install that stopped part
-way. The bootstrap says "An unfinished MoreBees install was found; finishing it."
-and takes the same steps as on a new Pi: it signs in, syncs
-`~/projects/RenAndStimPi` to the release and runs that release's installer, which
-finishes the install.
+`standalone`, the installer's own rule; phase 70 sets up both at its cutover. A
+Pi with an earlier install that is not provisioned is an install that stopped
+part way (unless a reinstall's journal is there: see "A reinstall that has not
+finished" below). The bootstrap says "An unfinished MoreBees install was found;
+finishing it." and takes the same steps as on a new Pi: it signs in, syncs
+`~/projects/RenAndStimPi` to the release and runs that release's installer,
+which finishes the install.
 
 On a provisioned Pi the bootstrap itself never changes `~/projects` or `~/rso`
 (the installer it starts does what you ask of it), and it signs in to GitHub only
@@ -156,9 +157,11 @@ when the Pi's own deploy key cannot fetch the release it needs.
   than the installed one. While an installer runs (that reinstall, most likely),
   the full run stops too, with nothing changed, before any sign-in or key step.
   When a standalone run is refused on a Pi with the journal or a stub, the
-  refusal also says that MoreBees stays blocked and how that ends; only the
-  refusal of the two opposite NVMe flags, which comes before the Pi is read, does
-  not.
+  refusal also says how that reinstall ends: with maintenance stubs, that
+  MoreBees stays blocked until then; with a journal and no stub (a reinstall
+  stopped after MoreBees runs again), that the one-line command runs no `--only`
+  until then. Only the refusal of the two opposite NVMe flags, which comes before
+  the Pi is read, has no such note.
 - **`--help` or `--dry-run`** without `--only` runs the installed release's
   installer with your arguments, as you and not as root: it prints its help or
   its plan and changes nothing. On a Pi with an unfinished reinstall it first says
@@ -685,16 +688,19 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   `install_standalone.sh`. Wait for it to end, then run the
   command again.
 - **"A reinstall has not finished on this Pi"** or **"MoreBees stays blocked"**:
-  a reinstall was stopped part way (a power cut, a closed terminal), and MoreBees'
-  launchers stay maintenance stubs until it is finished or undone. Run the install
-  line again, without `--only` (and without an `RSO_GIT_REF` that names another
-  release): the release that started the reinstall finishes it, or puts the
-  previous installation back. When its journal cannot be read, the release a full
-  run picks does that (the installed one when its installer can reinstall,
-  otherwise the newest). When the release that started it no longer exists (the
-  bootstrap says so), put `RSO_GIT_REF=<a release tag whose installer can
-  reinstall>` before `bash` in the install line: that release's installer
-  finishes or undoes it instead.
+  a reinstall was stopped part way (a power cut, or a run stopped early), or is
+  still running. Until it is finished or undone, the bootstrap runs no `--only`,
+  and MoreBees' launchers stay maintenance stubs unless the reinstall got past
+  the point where MoreBees runs again. When the bootstrap lists an installer
+  that is running, let it end first. Then run the install line again, without
+  `--only` (and without an `RSO_GIT_REF` that names another release): the
+  release that started the reinstall finishes it, or puts the previous
+  installation back. When its journal cannot be read, the release a full run
+  picks does that (the installed one when its installer can reinstall, otherwise
+  the newest). When the release that started it no longer exists (the bootstrap
+  says so), put `RSO_GIT_REF=<a release tag whose installer can reinstall>`
+  before `bash` in the install line: that release's installer finishes or undoes
+  it instead.
 - **"the downloaded bootstrap.sh does not match its pinned SHA-256"** (the install
   line) or **`sha256sum: WARNING: 1 computed checksum did NOT match`** (the long
   line): the download is not the pinned file, and nothing was run. Run the line
@@ -711,7 +717,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   reinstalled, and after the restart nothing more is needed. When the line has
   them already, nothing is added and phase 10 (the system packages) runs again,
   which installs nothing new: it refreshes the package lists and finds its
-  packages installed. To undo the settings, see
+  packages installed. On a Pi where a reinstall has not finished, `--only` is
+  refused: run the install line with `--add-nvme-power-settings` and without
+  `--only`; it adds the settings and stops with status 5 before it hands the Pi
+  over, and after the restart the install line, run again, finishes the
+  reinstall. To undo the settings, see
   [A Raspberry Pi 5 that starts from an NVMe drive](#a-raspberry-pi-5-that-starts-from-an-nvme-drive).
 
 ## For maintainers
@@ -723,7 +733,8 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 boot ID, `lsblk`, `sha256sum` (GNU's `-c --quiet`, which macOS lacks, so that the
 undo command runs as printed) and kernel log for the NVMe check, and real git
 against a small
-stand-in for the app repository (Linux or macOS; it needs git and bash). No test
+stand-in for the app repository (Linux or macOS; it needs git and bash, and
+python3 in `/usr/bin` or `/bin` for the reinstall journal's scenarios). No test
 reads or changes the computer it runs on; `install.sh` runs there too, against a
 stand-in `curl` and a stand-in bootstrap. The key registrar's script runs there
 too, against a stand-in `gh api` and a real key from `ssh-keygen`, and its
