@@ -626,6 +626,11 @@ if [ "${1:-}" = "--help" ]; then
     fi
     exit 0
 fi
+if [ "@CAN@" != full ]; then
+    for a in "$@"; do
+        if [ "$a" = --inventory ]; then echo "Unknown option: --inventory" >&2; exit 1; fi
+    done
+fi
 {
     echo "installer=$0"
     echo "release=@TAG@"
@@ -1537,7 +1542,7 @@ done_sb
 
 echo "25. a successful hand-off forwards the reinstall options unchanged"
 # (--inventory is not among them: on an installed Pi it goes on its own to the
-# installer a full run would use, the installed or the target release's; section 142.)
+# installer a full run would use, the installed or the target release's; section 144.)
 installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
 run_bootstrap -- --standalone --reinstall delete --confirm-delete=rig-01 \
@@ -4593,8 +4598,16 @@ run_bootstrap -- --standalone --reinstall keep --non-interactive
 check "a new Pi, --reinstall keep: not refused; the installer gets it" \
     eval 'rc_is 0 && event "installer ran" && call_has "arg=--reinstall" && call_has "arg=keep"'
 check "... and just before the hand-off the bootstrap says what it changed itself" \
-    eval 'out_before "before this hand-off, the bootstrap itself: signed in to GitHub and out again; cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." "handing off to the MoreBees standalone-Pi installer" && out_has "What the installer reports from here covers only what the installer does."'
+    eval 'out_before "before this hand-off, the bootstrap itself: signed in to GitHub and out again; downloaded or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." "handing off to the MoreBees standalone-Pi installer" && out_has "What the installer reports from here covers only what the installer does."'
 done_sb
+for r in "--reinstall keep" "--reinstall=keep"; do
+    fresh_sandbox
+    # shellcheck disable=SC2086  # "--reinstall keep" goes as its two words
+    run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 -- --standalone $r
+    check "... $r, interrupted after phase 70's cutover: the --only advice says to leave --reinstall out (the installer refuses it with --only)" \
+        eval 'rc_is 130 && out_has "the same command again, without its --reinstall option, with --only 75,80,90 at its end"'
+    done_sb
+done
 unfinished_sandbox
 run_bootstrap -- --standalone --reinstall delete
 check "an install that stopped part way, --reinstall delete: exit 3, before the steps that finish it" \
@@ -4609,13 +4622,13 @@ fresh_sandbox
 ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token -- --standalone
 check "a token from GH_TOKEN and no sign-in stored here: the note claims no sign-out, since there was none to remove" \
-    eval 'rc_is 0 && out_has "before this hand-off, the bootstrap itself: cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." && out_hasnt "signed out the GitHub sign-in that was already on this computer"'
+    eval 'rc_is 0 && out_has "before this hand-off, the bootstrap itself: downloaded or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." && out_hasnt "signed out the GitHub sign-in that was already on this computer"'
 done_sb
 fresh_sandbox
 touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token STUB_GH_REVOKES=1 -- --standalone
 check "... and with a sign-in stored beside the token, which the run signs out: the note names it" \
-    eval 'rc_is 0 && test ! -e "$CUR_SB/gh_session" && out_has "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer; cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)."'
+    eval 'rc_is 0 && test ! -e "$CUR_SB/gh_session" && out_has "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer; downloaded or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)."'
 done_sb
 installed_sandbox v0.5.2 full
 add_release v0.5.3 full
@@ -4664,6 +4677,16 @@ installed_sandbox v0.5.1 no
 run_bootstrap -- --standalone --inventory -h
 check "... -h too: the installed release's installer gets -h, and no --inventory" \
     eval 'rc_is 0 && call_has "arg=-h" && ! call_has "arg=--inventory" && call_has "release=v0.5.1"'
+done_sb
+installed_sandbox v0.5.1 no
+run_bootstrap -- --standalone --inventory -h --only 20
+check "... and with --only: the --only run gets -h and --only, and no --inventory" \
+    eval 'rc_is 0 && call_has "arg=-h" && call_has "arg=--only" && ! call_has "arg=--inventory" && out_hasnt "Unknown option"'
+done_sb
+installed_sandbox v0.5.2 full
+run_bootstrap -- --standalone --no-nvme-power-settings --inventory
+check "--inventory with --no-nvme-power-settings: accepted, and the installed release answers" \
+    eval 'rc_is 0 && call_has "arg=--inventory" && out_hasnt "--inventory only reads"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.2 full
@@ -4743,12 +4766,60 @@ installed_sandbox v0.5.1 no
 add_release v0.5.2 full
 rm "$CUR_SB/alias.git"
 sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+touch "$CUR_SB/gh_session"
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone --inventory
+check "--inventory with a sign-in already here that GitHub says cannot read the app: it stays, and the command that removes it follows the refusal" \
+    eval 'rc_is 3 && out_before "sign this one out first (below)." "Remove it with: gh auth logout --hostname github.com" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+sgit config --global --add credential.https://github.com.helper "/usr/local/bin/other-tool"
+sgit config --global credential.https://github.com.username me
+sgit config --global credential.helper store
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap -- --standalone --inventory
+check "--inventory that signed in, with another key after another tool's helper in github.com's section: ~/.gitconfig byte for byte as before" \
+    eval 'rc_is 0 && event "gh auth setup-git" && event "gh auth logout" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+for h in github.com gist.github.com; do
+    sgit config --global --add "credential.https://$h.helper" ""
+    sgit config --global --add "credential.https://$h.helper" "!/usr/bin/gh auth git-credential"
+done
+sgit config --global credential.https://github.com.username me
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap -- --standalone --inventory
+check "--inventory that reused a sign-in, with gh's lines and another key after them in github.com's section: ~/.gitconfig byte for byte as before" \
+    eval 'rc_is 0 && event "gh auth setup-git" && test -f "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
 sgit config --global --add credential.https://github.com.helper ""
 sgit config --global --add credential.https://github.com.helper "!/usr/bin/gh auth git-credential"
 cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
 run_bootstrap -- --standalone --inventory
 check "--inventory that had to sign in: that sign-in goes, and gh's git helper lines are put back as they were (~/.gitconfig byte for byte)" \
     eval 'rc_is 0 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+check "... and the sign-in's explanation is this run's: only to download the release whose installer answers" \
+    eval 'out_has "this run uses that sign-in only to" && out_hasnt "this computer uses that sign-in to"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_SESSION_REVOKED=1 -- --standalone --inventory
+check "--inventory with a sign-in stored here that GitHub does not accept: refused, and no sign-in over it" \
+    eval 'rc_is 3 && out_has "--inventory does not sign in over it." && no_event "gh auth login" && no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && no_event "installer ran"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.0 no
@@ -4776,7 +4847,13 @@ if (
     ensure_prereqs() { echo "ENSURE"; }
     github_signin() { echo "SIGNIN"; }
     MISSING=""
-    command() { if [ "$1" = -v ]; then case " $MISSING " in *" $2 "*) return 1 ;; esac; fi; builtin command "$@"; }
+    command() {
+        if [ "$1" = -v ]; then
+            case " $MISSING " in *" $2 "*) return 1 ;; esac
+            case "$2" in git | gh | curl) return 0 ;; esac
+        fi
+        builtin command "$@"
+    }
     APP_SLUG=JConeLab/RenAndStimPi APP_SHOWN=JConeLab/MoReBeES SIGNIN_REACHED=0 INVENTORY_RUN=1
     MISSING=gh
     out="$(signin_fallback || true)"
@@ -4798,17 +4875,20 @@ else
 fi
 # shellcheck disable=SC2034,SC2329  # read and called by the functions loaded with eval
 if (
-    # gh's git helper lines go back as they were, in place, in the file that
-    # git config --global writes: the record and restore loaded alone, with git.
+    # gh's git helper lines go back as they were, in the file that git config
+    # --global writes: the record and restore loaded alone, with git. The cases
+    # run twice: key by key (no byte copy, as the --inventory route goes for a
+    # file it cannot copy), then from the --inventory route's byte copy. The last
+    # two are that route's own: the section twice, and a symlinked file.
     eval "$(sed -n -e '/^_gh_git_config_file() {/,/^}/p' -e '/^_gh_helper_record() {/,/^}/p' \
         -e '/^_save_gh_git_helpers() {/,/^}/p' -e '/^_restore_gh_git_helper() {/,/^}/p' \
-        -e '/^_restore_gh_git_helpers() {/,/^}/p' "$SCRIPT")"
+        -e '/^_restore_gh_git_helpers() {/,/^}/p' -e '/^_gh_helpers_only_change() {/,/^}/p' \
+        -e '/^_gh_put_back_copy() {/,/^}/p' "$SCRIPT")"
     _log() { :; }
     t="$(mktemp -d)"
     trap 'rm -rf "$t"' EXIT
-    export HOME="$t/h" XDG_CONFIG_HOME="$t/h/.config" GIT_CONFIG_NOSYSTEM=1
-    unset GIT_CONFIG_GLOBAL
-    mkdir -p "$HOME"
+    export HOME="$t/h" XDG_CONFIG_HOME="$t/h/.config" GIT_CONFIG_NOSYSTEM=1 TMPDIR="$t/tmp"
+    mkdir -p "$HOME" "$TMPDIR"
     setup_git() {   # as gh auth setup-git, through git config --global
         local h
         for h in github.com gist.github.com; do
@@ -4816,44 +4896,108 @@ if (
             git config --global --add "credential.https://$h.helper" "!/usr/bin/gh auth git-credential"
         done
     }
-    fail() { echo "    $*"; exit 1; }
-    # No file before: none after.
-    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
-    [ ! -e "$HOME/.gitconfig" ] || fail "no ~/.gitconfig before, one after: $(cat "$HOME/.gitconfig")"
-    # Values git config must quote (a newline, quotes, $ and !), then another section.
-    git config --global --add credential.https://github.com.helper "!f() { echo a
+    fail() { echo "    ($mode) $*"; exit 1; }
+    # After a save: a byte copy on the --inventory route only.
+    copy_made() {
+        if [ "$mode" = "byte copy" ]; then
+            [ -f "$GH_HELPERS_COPY" ] || fail "$1: no byte copy made"
+        else
+            [ -z "$GH_HELPERS_COPY" ] || fail "$1: a byte copy made without --inventory"
+        fi
+    }
+    # After a restore: no byte copy left, and no file beside the config.
+    left_nothing() {
+        { [ -z "$GH_HELPERS_COPY" ] && [ -z "$(ls -A "$TMPDIR")" ] \
+            && [ -z "$(find "$t" -name '.gitconfig.morebees.*')" ]; } || fail "$1: a temporary file left behind"
+    }
+    cases() {
+        unset GIT_CONFIG_GLOBAL
+        rm -rf "$HOME/.gitconfig" "$XDG_CONFIG_HOME"
+        # No file before: none after.
+        _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
+        [ ! -e "$HOME/.gitconfig" ] || fail "no ~/.gitconfig before, one after: $(cat "$HOME/.gitconfig")"
+        left_nothing "no file"
+        # Values git escapes (a newline, double quotes) and values the record's printf %q
+        # and eval must carry ($, ! and '), then another section.
+        git config --global --add credential.https://github.com.helper "!f() { echo a
 b; }; f"
-    git config --global --add credential.https://github.com.helper "it's \"q\" \$HOME !x"
-    git config --global credential.helper store
+        git config --global --add credential.https://github.com.helper "it's \"q\" \$HOME !x"
+        git config --global credential.helper store
+        chmod 640 "$HOME/.gitconfig"
+        cp "$HOME/.gitconfig" "$t/before"
+        _save_gh_git_helpers; copy_made "quoted values"; setup_git; _restore_gh_git_helpers
+        cmp -s "$t/before" "$HOME/.gitconfig" || fail "not as before: $(cat "$HOME/.gitconfig")"
+        [ -n "$(find "$HOME/.gitconfig" -perm 640)" ] || fail "the file's mode not kept"
+        left_nothing "quoted values"
+        # Another change meanwhile (another program's): kept, and gh's keys as before.
+        printf '[credential "https://github.com"]\n\thelper = other\n' > "$HOME/.gitconfig"
+        _save_gh_git_helpers; copy_made "another change meanwhile"; setup_git
+        git config --global user.name meanwhile
+        _restore_gh_git_helpers
+        { [ "$(git config --global user.name)" = meanwhile ] \
+            && [ "$(git config --global --get-all credential.https://github.com.helper)" = other ] \
+            && ! git config --global --get-all credential.https://gist.github.com.helper >/dev/null; } \
+            || fail "another change meanwhile: not kept, or gh's keys not as before: $(cat "$HOME/.gitconfig")"
+        left_nothing "another change meanwhile"
+        # A file git cannot parse is left alone: not even written again (the same inode).
+        printf '[broken\n' > "$HOME/.gitconfig"
+        cp "$HOME/.gitconfig" "$t/before"
+        ln "$HOME/.gitconfig" "$t/same"
+        _save_gh_git_helpers
+        [ "$GH_HELPER_GITHUB" = unknown ] || fail "a file git cannot parse recorded as: $GH_HELPER_GITHUB"
+        setup_git 2>/dev/null; _restore_gh_git_helpers
+        { cmp -s "$t/before" "$HOME/.gitconfig" && [ "$HOME/.gitconfig" -ef "$t/same" ]; } \
+            || fail "a file git cannot parse was written"
+        rm -f "$t/same"
+        left_nothing "unparsable"
+        # Only the XDG file: setup-git writes it, it is put back, and no ~/.gitconfig appears.
+        rm -f "$HOME/.gitconfig"
+        mkdir -p "$XDG_CONFIG_HOME/git"
+        printf '[credential "https://github.com"]\n\thelper = other\n[credential]\n\thelper = store\n' > "$XDG_CONFIG_HOME/git/config"
+        cp "$XDG_CONFIG_HOME/git/config" "$t/before"
+        _save_gh_git_helpers
+        [ "$GH_HELPERS_FILE" = "$XDG_CONFIG_HOME/git/config" ] || fail "the XDG file not chosen: $GH_HELPERS_FILE"
+        copy_made "the XDG file"
+        setup_git; _restore_gh_git_helpers
+        { cmp -s "$t/before" "$XDG_CONFIG_HOME/git/config" && [ ! -e "$HOME/.gitconfig" ]; } || fail "the XDG file not as before: $(cat "$XDG_CONFIG_HOME/git/config")"
+        left_nothing "the XDG file"
+        # GIT_CONFIG_GLOBAL: that file.
+        export GIT_CONFIG_GLOBAL="$t/global"
+        printf '[credential "https://github.com"]\n\thelper = other\n' > "$GIT_CONFIG_GLOBAL"
+        cp "$GIT_CONFIG_GLOBAL" "$t/before"
+        _save_gh_git_helpers; copy_made "GIT_CONFIG_GLOBAL"; setup_git; _restore_gh_git_helpers
+        cmp -s "$t/before" "$GIT_CONFIG_GLOBAL" || fail "GIT_CONFIG_GLOBAL's file not as before: $(cat "$GIT_CONFIG_GLOBAL")"
+        left_nothing "GIT_CONFIG_GLOBAL"
+        unset GIT_CONFIG_GLOBAL
+    }
+    mode="key by key" INVENTORY_RUN=0; cases
+    mode="byte copy" INVENTORY_RUN=1; cases
+    # github.com's section twice, another helper between them. Key by key,
+    # --replace-all writes the first section's helper in the second, after that
+    # helper (another order); the byte copy keeps it where it was.
+    rm -rf "$HOME/.gitconfig" "$XDG_CONFIG_HOME"
+    printf '[credential "https://github.com"]\n\thelper = other\n[credential]\n\thelper = store\n[credential "https://github.com"]\n\tusername = me\n' > "$HOME/.gitconfig"
     cp "$HOME/.gitconfig" "$t/before"
-    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
-    cmp -s "$t/before" "$HOME/.gitconfig" || fail "not as before: $(cat "$HOME/.gitconfig")"
-    # A file git cannot read is left alone.
-    printf '[broken\n' > "$HOME/.gitconfig"
-    cp "$HOME/.gitconfig" "$t/before"
-    _save_gh_git_helpers
-    [ "$GH_HELPER_GITHUB" = unknown ] || fail "an unreadable file recorded as: $GH_HELPER_GITHUB"
-    _restore_gh_git_helpers
-    cmp -s "$t/before" "$HOME/.gitconfig" || fail "an unreadable file was changed"
-    # Only the XDG file: setup-git writes it, it is put back, and no ~/.gitconfig appears.
+    _save_gh_git_helpers; copy_made "the section twice"; setup_git; _restore_gh_git_helpers
+    cmp -s "$t/before" "$HOME/.gitconfig" || fail "the section twice: not as before: $(cat "$HOME/.gitconfig")"
+    left_nothing "the section twice"
+    # A symlinked ~/.gitconfig (a dotfiles manager): no byte copy, which would put
+    # a file in place of the link; key by key, git writes through the link.
     rm -f "$HOME/.gitconfig"
-    mkdir -p "$XDG_CONFIG_HOME/git"
-    printf '[credential "https://github.com"]\n\thelper = other\n[credential]\n\thelper = store\n' > "$XDG_CONFIG_HOME/git/config"
-    cp "$XDG_CONFIG_HOME/git/config" "$t/before"
+    mkdir -p "$t/dotfiles"
+    printf '[credential "https://github.com"]\n\thelper = other\n' > "$t/dotfiles/gitconfig"
+    ln -s "$t/dotfiles/gitconfig" "$HOME/.gitconfig"
+    cp "$t/dotfiles/gitconfig" "$t/before"
     _save_gh_git_helpers
-    [ "$GH_HELPERS_FILE" = "$XDG_CONFIG_HOME/git/config" ] || fail "the XDG file not chosen: $GH_HELPERS_FILE"
+    [ -z "$GH_HELPERS_COPY" ] || fail "a byte copy of a symlinked file"
     setup_git; _restore_gh_git_helpers
-    { cmp -s "$t/before" "$XDG_CONFIG_HOME/git/config" && [ ! -e "$HOME/.gitconfig" ]; } || fail "the XDG file not as before: $(cat "$XDG_CONFIG_HOME/git/config")"
-    # GIT_CONFIG_GLOBAL: that file.
-    export GIT_CONFIG_GLOBAL="$t/global"
-    printf '[credential "https://github.com"]\n\thelper = other\n' > "$GIT_CONFIG_GLOBAL"
-    cp "$GIT_CONFIG_GLOBAL" "$t/before"
-    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
-    cmp -s "$t/before" "$GIT_CONFIG_GLOBAL" || fail "GIT_CONFIG_GLOBAL's file not as before: $(cat "$GIT_CONFIG_GLOBAL")"
+    { [ -L "$HOME/.gitconfig" ] && cmp -s "$t/before" "$t/dotfiles/gitconfig"; } \
+        || fail "the symlinked file: no longer a link, or not as before: $(cat "$t/dotfiles/gitconfig")"
+    left_nothing "a symlinked file"
 ); then
-    echo "  ok  - gh's git helper lines go back as they were, in place, in the file git config --global writes (none, quoted values, unreadable, XDG, GIT_CONFIG_GLOBAL)"; PASS=$((PASS + 1))
+    echo "  ok  - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file)"; PASS=$((PASS + 1))
 else
-    echo "  FAIL - gh's git helper lines go back as they were, in place, in the file git config --global writes (none, quoted values, unreadable, XDG, GIT_CONFIG_GLOBAL)"; FAIL=$((FAIL + 1))
+    echo "  FAIL - gh's git helper lines go back as they were, key by key and from the --inventory route's byte copy (none, quoted values and the mode, another change meanwhile, unparsable, XDG, GIT_CONFIG_GLOBAL; the section twice, a symlinked file)"; FAIL=$((FAIL + 1))
 fi
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (
@@ -4877,9 +5021,9 @@ if (
         [ "$got" = "$exp" ] || { echo "    got: $got"; echo "    want: $exp"; ok=0; }
     }
     PREREQS_INSTALLED="git, curl, the GitHub CLI" DID_LOGIN=1 SIGNED_OUT=1 APP_DIR=/home/pi/projects/RenAndStimPi KEY_STEPS_RAN=1 SSH_VERIFIED=1
-    want "before this hand-off, the bootstrap itself: installed git, curl and the GitHub CLI; signed in to GitHub and out again; cloned or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key works)."
+    want "before this hand-off, the bootstrap itself: installed git, curl and the GitHub CLI; signed in to GitHub and out again; downloaded or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key works)."
     PREREQS_INSTALLED="curl" stored=1 SSH_VERIFIED=0
-    want "before this hand-off, the bootstrap itself: installed curl; signed in to GitHub (the sign-in could not be removed: see above); cloned or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key does not work yet)."
+    want "before this hand-off, the bootstrap itself: installed curl; signed in to GitHub (the sign-in could not be removed: see above); downloaded or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key does not work yet)."
     PREREQS_INSTALLED="" DID_LOGIN=0 SIGNED_OUT=1 stored=0 APP_DIR="" KEY_STEPS_RAN=0
     want "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer."
     DID_LOGIN=1 SIGNED_OUT=0

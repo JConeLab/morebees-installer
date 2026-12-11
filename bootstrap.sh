@@ -260,6 +260,7 @@ GH_HELPERS_SAVED=0   # _save_gh_git_helpers recorded gh's git helper lines, befo
 GH_HELPERS_FILE=""   # ... in the file that setup-git writes (_gh_git_config_file)
 GH_HELPERS_FILE_NEW=0 # ... which did not exist yet
 GH_HELPER_GITHUB=""  # ... github.com's, as _gh_helper_record gives them
+GH_HELPERS_COPY=""   # ... and, on the --inventory route, a byte copy of that file (_restore_gh_git_helpers)
 GH_HELPER_GIST=""    # ... gist.github.com's, the same way
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -330,12 +331,19 @@ _install_line() {
     if [[ "$NVME_FORCE" == 1 && " $opts " != *" --add-nvme-power-settings "* ]]; then
         opts="$opts --add-nvme-power-settings"
     fi
+    local a without=""
+    if [[ " $opts " == *" --only "* ]]; then
+        # An installer that can reinstall refuses --reinstall with --only.
+        for a in ${ARGS[@]+"${ARGS[@]}"}; do
+            case "$a" in --reinstall | --reinstall=*) without=" without its --reinstall option," ;; esac
+        done
+    fi
     if [[ ${#ARGS[@]} -eq 0 && "$ROLE" != terminal
           && -z "${RSO_GIT_REF:-}${RSO_APP_REPO:-}${RSO_KEY_REGISTRAR:-}${RSO_KEY_REGISTRAR_REPO:-}" \
           && -z "${RSO_KEEP_BUILD_CLONE:-}${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         printf 'curl -fsSL %s | bash -s -- %s\n' "$INSTALL_URL" "$opts"
     else
-        printf 'the same command again, with %s at its end (a command that ends in a bare "bash" becomes "bash -s -- %s")\n' "$opts" "$opts"
+        printf 'the same command again,%s with %s at its end (a command that ends in a bare "bash" becomes "bash -s -- %s")\n' "$without" "$opts" "$opts"
     fi
 }
 
@@ -470,6 +478,13 @@ github_signin() {
             info "(To use another account, sign this one out first with $out, then run this again.)"
         fi
         SIGNIN_OK=1
+    elif [[ "$INVENTORY_RUN" == 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && _stored_signin; then
+        # --inventory leaves a sign-in that was here as it found it, and a new one
+        # would replace it (gh keeps one per host): GitHub did not accept it now,
+        # or could not be reached.
+        refuse "GitHub did not accept the GitHub sign-in stored on this computer, or could not be reached." \
+            "--inventory does not sign in over it. Run it again later, or sign that one out first:" \
+            "gh auth logout --hostname github.com. Nothing was changed."
     elif [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh auth status checked the token, and gh refuses to sign in while one
         # is set: name the token, and offer no sign-in.
@@ -479,9 +494,14 @@ github_signin() {
         info "One-time GitHub sign-in: a one-time code and a URL appear below."
         info "Open the URL on any device (your phone works), enter the code, and"
         info "authorize with the GitHub account that has access to $APP_SHOWN."
-        info "GitHub asks you to let \"GitHub CLI\" use your repositories: this computer uses that sign-in to"
-        info "download MoreBees and to get its own key (an admin's sign-in may add the key itself), and signs it"
-        info "out once the computer can update without it."
+        if [[ "$INVENTORY_RUN" == 1 ]]; then
+            info "GitHub asks you to let \"GitHub CLI\" use your repositories: this run uses that sign-in only to"
+            info "download the release whose installer says what a reinstall would do, and signs it out at its end."
+        else
+            info "GitHub asks you to let \"GitHub CLI\" use your repositories: this computer uses that sign-in to"
+            info "download MoreBees and to get its own key (an admin's sign-in may add the key itself), and signs it"
+            info "out once the computer can update without it."
+        fi
         info "Nothing else is asked here, and no browser opens on this computer."
         echo
         # gh asks questions only when its stdin and stdout are both terminals
@@ -563,8 +583,9 @@ _gh_git_config_file() {
 
 # _gh_helper_record <key>: the key's values in GH_HELPERS_FILE, in order, after
 # "values " and quoted for eval (any byte but NUL, an empty value included: gh
-# writes one to cut the chain of helpers); "absent" when it has none; "unknown"
-# when git cannot read the file, which is then left alone.
+# writes one to cut the chain of helpers); "absent" when it has none (or the file
+# cannot be opened, which setup-git then fails on too); "unknown" when git cannot
+# parse the file, which is then left alone.
 _gh_helper_record() {
     local v rec="" rc=0
     git config --file "$GH_HELPERS_FILE" --get-all "$1" >/dev/null 2>&1 || rc=$?
@@ -588,14 +609,56 @@ _save_gh_git_helpers() {
     [[ -e "$GH_HELPERS_FILE" || -L "$GH_HELPERS_FILE" ]] || GH_HELPERS_FILE_NEW=1
     GH_HELPER_GITHUB="$(_gh_helper_record "credential.https://github.com.helper")"
     GH_HELPER_GIST="$(_gh_helper_record "credential.https://gist.github.com.helper")"
+    # --inventory puts the file back byte for byte when only gh's lines changed
+    # (_restore_gh_git_helpers): a copy of a regular file, private, removed then.
+    GH_HELPERS_COPY=""
+    if [[ "$INVENTORY_RUN" == 1 && -f "$GH_HELPERS_FILE" && ! -L "$GH_HELPERS_FILE" && -r "$GH_HELPERS_FILE" ]]; then
+        GH_HELPERS_COPY="$(mktemp "${TMPDIR:-/tmp}/morebees-gitconfig.XXXXXX" 2>/dev/null)" || GH_HELPERS_COPY=""
+        if [[ -n "$GH_HELPERS_COPY" ]] && ! cat -- "$GH_HELPERS_FILE" > "$GH_HELPERS_COPY" 2>/dev/null; then
+            rm -f "$GH_HELPERS_COPY"
+            GH_HELPERS_COPY=""
+        fi
+    fi
     GH_HELPERS_SAVED=1
 }
 
-# _restore_gh_git_helper <key> <record>: the key as recorded. Values that are as
-# recorded stay where they are; others are put back in place (--replace-all keeps
-# the place of the key's first line), or the key goes when it had none. A
-# valueless helper line comes back with an empty value: git config cannot write
-# one.
+# _gh_helpers_only_change: GH_HELPERS_FILE differs from GH_HELPERS_COPY in gh's
+# two keys at most: both, with those keys removed, are the same bytes.
+_gh_helpers_only_change() {
+    local a b k rc=1
+    [[ -f "$GH_HELPERS_FILE" && ! -L "$GH_HELPERS_FILE" && -f "$GH_HELPERS_COPY" ]] || return 1
+    a="$(mktemp "${TMPDIR:-/tmp}/morebees-gitconfig.XXXXXX" 2>/dev/null)" || return 1
+    b="$(mktemp "${TMPDIR:-/tmp}/morebees-gitconfig.XXXXXX" 2>/dev/null)" || { rm -f "$a"; return 1; }
+    if cat -- "$GH_HELPERS_COPY" > "$a" 2>/dev/null && cat -- "$GH_HELPERS_FILE" > "$b" 2>/dev/null; then
+        for k in credential.https://github.com.helper credential.https://gist.github.com.helper; do
+            git config --file "$a" --unset-all "$k" >/dev/null 2>&1 || true
+            git config --file "$b" --unset-all "$k" >/dev/null 2>&1 || true
+        done
+        if cmp -s "$a" "$b"; then rc=0; fi
+    fi
+    rm -f "$a" "$b"
+    return "$rc"
+}
+
+# _gh_put_back_copy: GH_HELPERS_COPY's bytes over GH_HELPERS_FILE, through a file
+# beside it that keeps its mode, renamed over it.
+_gh_put_back_copy() {
+    local tmp
+    tmp="$(mktemp "$(dirname -- "$GH_HELPERS_FILE")/.gitconfig.morebees.XXXXXX" 2>/dev/null)" || return 1
+    if cp -p -- "$GH_HELPERS_FILE" "$tmp" 2>/dev/null && cat -- "$GH_HELPERS_COPY" > "$tmp" 2>/dev/null \
+            && mv -f -- "$tmp" "$GH_HELPERS_FILE" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# _restore_gh_git_helper <key> <record>: the key as recorded, when the byte copy
+# cannot be used. Values that are as recorded stay where they are; others are put
+# back with --replace-all, which writes at the key's last line (so a line can move
+# within its section, or to the key's last section), or the key goes when it had
+# none. A valueless helper line comes back with an empty value: git config cannot
+# write one.
 _restore_gh_git_helper() {
     local key="$1" rec="$2" v
     local -a vals=()
@@ -614,6 +677,19 @@ _restore_gh_git_helper() {
 
 _restore_gh_git_helpers() {
     [[ "$GH_HELPERS_SAVED" == 1 ]] || return 0
+    if [[ -n "$GH_HELPERS_COPY" ]]; then
+        # Unchanged since the copy: nothing is written. Only gh's lines changed
+        # (the usual case): the copy's bytes go back, every line where it was.
+        # Otherwise, the keys one by one.
+        if cmp -s "$GH_HELPERS_COPY" "$GH_HELPERS_FILE" || { _gh_helpers_only_change && _gh_put_back_copy; }; then
+            rm -f "$GH_HELPERS_COPY"
+            GH_HELPERS_COPY=""
+            _log "the git config file is as github_signin found it, byte for byte"
+            return 0
+        fi
+        rm -f "$GH_HELPERS_COPY"
+        GH_HELPERS_COPY=""
+    fi
     _restore_gh_git_helper "credential.https://github.com.helper" "$GH_HELPER_GITHUB"
     _restore_gh_git_helper "credential.https://gist.github.com.helper" "$GH_HELPER_GIST"
     # A file that setup-git created, and that is empty again, goes too.
@@ -868,10 +944,14 @@ sign_out() {
     elif [[ "$keep" == 1 ]]; then
         info "(this run did not create that sign-in, so it signed out without revoking it)"
     fi
+    local lines="gh's git credential helper lines removed from ~/.gitconfig"
+    if [[ "$INVENTORY_RUN" == 1 && "$GH_HELPERS_SAVED" == 1 ]]; then
+        lines="gh's git credential helper lines left for --inventory to put back"
+    fi
     if [[ "$keep" == 1 ]]; then
-        _log "signed out of GitHub with --no-revoke; gh's git credential helper lines removed from ~/.gitconfig"
+        _log "signed out of GitHub with --no-revoke; $lines"
     else
-        _log "signed out of GitHub; gh's git credential helper lines removed from ~/.gitconfig"
+        _log "signed out of GitHub; $lines"
     fi
 }
 
@@ -3443,6 +3523,13 @@ _inventory_leave_github() {
     if [[ "$DID_LOGIN" == 1 && "$SIGNED_OUT" == 0 ]]; then sign_out; fi
     _restore_gh_git_helpers
     AUTH_FINISHED=1
+    # A sign-in that was here and cannot read the app (_no_access_yet runs only
+    # without a token): it stays, and the command that removes it follows the
+    # refusal, which says "(below)". On the other routes _on_exit gives it
+    # (_early_end_advice); here AUTH_FINISHED skips that block.
+    if [[ "$NO_ACCESS" == 1 && "$DID_LOGIN" != 1 ]]; then
+        _logout_advice "Remove it with:"
+    fi
 }
 
 # _bootstrap_changes_note: just before a standalone hand-off, what this run
@@ -3474,7 +3561,7 @@ _bootstrap_changes_note() {
     elif [[ "$gone" == 1 ]]; then
         done+=("signed out the GitHub sign-in that was already on this computer")
     fi
-    [[ -z "$clone" ]] || done+=("cloned or updated $clone")
+    [[ -z "$clone" ]] || done+=("downloaded or updated $clone")
     if [[ "$KEY_STEPS_RAN" == 1 && "$SSH_VERIFIED" == 1 ]]; then
         done+=("ran this Pi's deploy-key steps (the key works)")
     elif [[ "$KEY_STEPS_RAN" == 1 ]]; then
@@ -4067,8 +4154,17 @@ main() {
             fi
             if [[ "$PROVISIONED" == 1 ]]; then
                 info "MoreBees is already installed on this Pi${O:+ ($O)}; the bootstrap changes nothing in ~/projects or ~/rso."
-                # --help wins over --inventory, as in the installer itself (below).
-                if _args_have --inventory "$@" && ! _args_have --help "$@" && ! _args_have -h "$@"; then
+                # --help wins over --inventory, as in the installer itself: on every
+                # route below, the installed release's installer gets the help flag
+                # without --inventory (one without it, v0.5.1 and older, would stop at it).
+                if _args_have --inventory "$@" && { _args_have --help "$@" || _args_have -h "$@"; }; then
+                    local a kept=()
+                    for a in "$@"; do
+                        [[ "$a" == --inventory ]] || kept+=("$a")
+                    done
+                    set -- ${kept[@]+"${kept[@]}"}
+                fi
+                if _args_have --inventory "$@"; then
                     inventory_run "$@"
                 fi
                 if _has_only "$@"; then
@@ -4109,13 +4205,7 @@ main() {
                             warn "A MoreBees installer is running on this Pi now: a full run stops until it ends."
                         fi
                     fi
-                    # Without --inventory: the help is the installed release's, and
-                    # one without --inventory (v0.5.1 and older) would stop at it.
-                    local a info_args=()
-                    for a in "$@"; do
-                        [[ "$a" == --inventory ]] || info_args+=("$a")
-                    done
-                    installed_info_run ${info_args[@]+"${info_args[@]}"}
+                    installed_info_run "$@"
                 fi
                 # A reinstall that has not finished, with an installer still
                 # running (that reinstall, most likely): stop before a sign-in,

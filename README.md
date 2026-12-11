@@ -171,13 +171,20 @@ when the Pi's own deploy key cannot fetch the release it needs.
   full run picks. For `RSO_GIT_REF`'s, and for the one a full run picks, it also
   says when a full run would stop instead, with nothing changed.
 - **`--inventory`** shows what a reinstall would do and changes nothing: it
-  installs no package, and leaves GitHub as it found it (a sign-in it needed is
+  installs no package, and leaves GitHub as it found it. A sign-in it needed is
   signed out at the end, one that was already there stays, and gh's git settings
-  go back as they were, in place). It goes on its own (or with `--verbose`), as
-  the installer requires, and `--help` wins over it: the installed release's
-  installer prints its help, without `--inventory`. With any other option, or
-  with `--add-nvme-power-settings` (it skips the NVMe check), the run stops with
-  exit 3; `--no-nvme-power-settings` is accepted and changes nothing. The
+  go back as they were: the file byte for byte when only gh's lines changed in
+  it, and otherwise (a symlinked file, which is not copied, for example) gh's
+  two keys get their values back, where a line can move within the file. It does
+  not sign in over a sign-in stored on the computer that GitHub refused or could
+  not be reached with: it stops with exit 3 and says to run it again later, or
+  to sign that one out first. When a sign-in that was already there cannot read
+  the app repository, the refusal is followed by the command that removes it. It
+  goes on its own (or with `--verbose`), as the installer requires, and `--help`
+  wins over it, whatever else is given: the bootstrap leaves `--inventory` out,
+  and the installed release's installer prints its help. With any other option,
+  or with `--add-nvme-power-settings` (it skips the NVMe check), the run stops
+  with exit 3; `--no-nvme-power-settings` is accepted and changes nothing. The
   installer that answers is the one a full run would use, run as you, never as
   root: the installed release's, when a full run would reinstall that release
   (`~/rso/current` at a tag, no other `RSO_GIT_REF`, no unfinished reinstall of
@@ -223,15 +230,16 @@ when the Pi's own deploy key cannot fetch the release it needs.
 - On a Pi with no finished install (a new Pi, or one whose install stopped part
   way), `--reinstall delete` (and a `--reinstall` with no value, or a value
   other than keep or delete), `--confirm-delete` and `--inventory` have nothing
-  to act on: the bootstrap refuses them with exit 3 before it signs in, clones
-  or sets up a deploy key, names each one given (for a `--reinstall` with no
-  value it takes, it also says that it takes keep or delete), and says to run
-  the one-line command without them. `--reinstall keep` is passed on there: an
-  installer that can reinstall (the first is planned for v0.5.2) ignores it, and
-  an older one stops with "Unknown option" after the bootstrap's own steps.
-  Before it hands over to a new Pi's installer, the bootstrap says what it
-  changed itself (tools it installed, a sign-in, the setup copy, the deploy
-  key's steps), and that what the installer reports covers only the installer.
+  to act on: the bootstrap refuses them with exit 3 before it signs in,
+  downloads MoreBees or sets up a deploy key, names each one given (for a
+  `--reinstall` with no value it takes, it also says that it takes keep or
+  delete), and says to run the one-line command without them. `--reinstall keep`
+  is passed on there: an installer that can reinstall (the first is planned for
+  v0.5.2) ignores it, and an older one stops with "Unknown option" after the
+  bootstrap's own steps. Before it hands over to a new Pi's installer, the
+  bootstrap says what it changed itself (tools it installed, a sign-in, the
+  setup copy, the deploy key's steps), and that what the installer reports
+  covers only the installer.
 
 ## A Raspberry Pi 5 that starts from an NVMe drive
 
@@ -499,7 +507,8 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   bootstrap never asks gh's git question, so the token does not get the
   `workflow` scope.
 - **Signing out, revoking, and the deploy key.** Signing out removes the token
-  from the computer (and gh's credential-helper lines from `~/.gitconfig`).
+  from the computer (and gh's credential-helper lines from `~/.gitconfig`; with
+  `--inventory`, those lines go back as they were instead).
   GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
   out; older versions (Raspberry Pi OS Bookworm ships 2.23.0) leave it valid until
   you revoke it, or until GitHub revokes it after a year without use. To revoke
@@ -539,6 +548,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   `GH_TOKEN`, a sign-in already stored on the computer follows the same rule as
   a reused one: it is signed out without revoking it, or it stays, and the
   bootstrap prints how to sign it out later.
+- `--inventory` follows its own rule: it leaves GitHub as it found it. The
+  sign-in it made, only to download the release whose installer answers, is
+  signed out at its end, whatever that release fetches over; a sign-in that was
+  already there stays (see `--inventory` in [A Raspberry Pi that already has
+  MoreBees](#a-raspberry-pi-that-already-has-morebees)).
 
 ## Security notes
 
