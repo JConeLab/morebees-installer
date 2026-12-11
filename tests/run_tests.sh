@@ -4303,7 +4303,7 @@ for flags in "--reinstall=delete" "--confirm-delete=testpi" "--confirm-delete te
     case "$flags" in --reinstall*) first="--reinstall delete" ;; --confirm-delete*) first="--confirm-delete" ;; esac
     check "a new Pi, $flags: exit 3 before the sign-in, the clone and the installer" \
         eval 'rc_is 3 && out_has "Run the one-line command without it to install MoreBees. Nothing was changed." && no_event "gh auth login" && no_event "installer ran" && test ! -e "$CUR_SB/home/projects/RenAndStimPi"'
-    check "... naming $first" out_has "$first needs a finished MoreBees install, and this Pi has no MoreBees install."
+    check "... naming $first" eval 'out_has "$first needs a finished MoreBees install, and this Pi has no MoreBees install." && out_hasnt "takes keep or delete"'
     done_sb
 done
 fresh_sandbox
@@ -4385,8 +4385,25 @@ check "--inventory with RSO_GIT_REF older than the installed release: not refuse
 done_sb
 installed_sandbox v0.5.2 full
 run_bootstrap -- --standalone --inventory --help
-check "--inventory with --help: the installed release's installer gets both, as the installer itself lets --help win" \
-    eval 'rc_is 0 && call_has "arg=--inventory" && call_has "arg=--help" && grep -q "^installer=$CUR_SB/home/rso/current/" "$CUR_SB/installer_call.txt" && out_hasnt "--inventory only reads"'
+check "--inventory with --help: the installed release's installer prints its help, given --help without --inventory" \
+    eval 'rc_is 0 && out_has "  --inventory          print what is installed and what a reinstall would do" && no_event "installer ran" && out_hasnt "--inventory only reads"'
+done_sb
+installed_sandbox v0.5.1 no
+run_bootstrap -- --standalone --inventory --help
+check "... and on a Pi whose installed release has no --inventory (v0.5.1 and older), which would stop at it: its help, no copy, no sign-in" \
+    eval 'rc_is 0 && out_has "  --only <k[,k...]>    run only these phases" && out_hasnt "Unknown option" && no_event "installer ran" && no_event "gh auth" && out_hasnt "temporary"'
+done_sb
+installed_sandbox v0.5.1 no
+run_bootstrap -- --standalone --inventory -h
+check "... -h too: the installed release's installer gets -h, and no --inventory" \
+    eval 'rc_is 0 && call_has "arg=-h" && ! call_has "arg=--inventory" && call_has "release=v0.5.1"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+write_journal v0.5.2
+run_bootstrap -- --standalone --inventory --help
+check "... on a Pi with an unfinished reinstall: the reinstall is named first, as for --help alone" \
+    eval 'rc_is 0 && out_before "A reinstall has not finished on this Pi: a full run hands it to the installer of" "  --only <k[,k...]>    run only these phases" && no_event "installer ran"'
 done_sb
 installed_sandbox v0.5.2 full
 run_bootstrap -- --standalone --add-nvme-power-settings --inventory
@@ -4409,7 +4426,42 @@ ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 touch "$CUR_SB/gh_session"
 run_bootstrap -- --standalone --inventory
 check "--inventory that reused a sign-in already here: the sign-in stays, and gh's git helper lines are as they were (none)" \
-    eval 'rc_is 0 && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone && out_has "Done; nothing was installed."'
+    eval 'rc_is 0 && event "gh auth setup-git" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone && out_has "Done; nothing was installed."'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+for h in github.com gist.github.com; do
+    sgit config --global --add "credential.https://$h.helper" ""
+    sgit config --global --add "credential.https://$h.helper" "!/usr/bin/gh auth git-credential"
+done
+sgit config --global credential.helper store
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap -- --standalone --inventory
+check "--inventory that reused a sign-in, gh's lines already here and another helper after them: ~/.gitconfig byte for byte as before (their place and order kept)" \
+    eval 'rc_is 0 && event "gh auth setup-git" && test -f "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+sgit config --global --add credential.https://github.com.helper "/usr/local/bin/other-tool"
+sgit config --global credential.helper store
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap -- --standalone --inventory
+check "--inventory that had to sign in, with another tool's helper for github.com and another helper after it: signed out, and ~/.gitconfig byte for byte as before" \
+    eval 'rc_is 0 && event "gh auth login" && event "gh auth setup-git" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone --inventory
+check "--inventory that signed in with an account that cannot read the app: the run fails, and its exit signs that sign-in out and puts ~/.gitconfig back" \
+    eval 'rc_is 1 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig" && no_event "installer ran"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.2 full
@@ -4417,11 +4469,10 @@ rm "$CUR_SB/alias.git"
 sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
 sgit config --global --add credential.https://github.com.helper ""
 sgit config --global --add credential.https://github.com.helper "!/usr/bin/gh auth git-credential"
-# shellcheck disable=SC2034  # read by the check below, through eval
-helpers_before="$(sgit config --global --get-all credential.https://github.com.helper)"
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
 run_bootstrap -- --standalone --inventory
-check "--inventory that had to sign in: that sign-in goes, and gh's git helper lines are put back as they were" \
-    eval 'rc_is 0 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && [ "$(sgit config --global --get-all credential.https://github.com.helper)" = "$helpers_before" ] && ! sgit config --global --get-all credential.https://gist.github.com.helper >/dev/null 2>&1'
+check "--inventory that had to sign in: that sign-in goes, and gh's git helper lines are put back as they were (~/.gitconfig byte for byte)" \
+    eval 'rc_is 0 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.0 no
@@ -4429,36 +4480,104 @@ rm "$CUR_SB/alias.git"
 ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 touch "$CUR_SB/gh_session"
 run_bootstrap -- --standalone --inventory
-check "--inventory refused after reusing a sign-in (no release with --inventory): the sign-in stays, and the helper lines are as they were" \
-    eval 'rc_is 3 && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone'
+check "--inventory refused after reusing a sign-in (the card: no release newer than v0.5.1 can reinstall): the sign-in stays, and the helper lines are as they were" \
+    eval 'rc_is 3 && event "gh auth setup-git" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone'
 done_sb
 for flags in "--reinstall" "--reinstall=foo"; do
     fresh_sandbox
     run_bootstrap -- --standalone "$flags"
-    check "a new Pi, $flags with no value it takes: exit 3 before the sign-in, as --reinstall delete" \
-        eval 'rc_is 3 && out_has "--reinstall needs a finished MoreBees install, and this Pi has no MoreBees install." && no_event "gh auth login" && no_event "installer ran"'
+    check "a new Pi, $flags with no value it takes: exit 3 before the sign-in, as --reinstall delete, saying what --reinstall takes" \
+        eval 'rc_is 3 && out_has "--reinstall needs a finished MoreBees install, and this Pi has no MoreBees install." && out_has "(--reinstall takes keep or delete: keep goes on to the installer here, delete has nothing to delete.)" && no_event "gh auth login" && no_event "installer ran"'
     done_sb
 done
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (
-    # signin_fallback on the inventory route: no package is installed (C7).
+    # signin_fallback on the inventory route: no package is installed (C7), and
+    # only what the sign-in uses is needed (git and gh, not curl).
     eval "$(sed -n '/^signin_fallback() {/,/^}/p' "$SCRIPT")"
     warn() { :; }
     refuse() { printf 'REFUSED: %s\n' "$*"; exit 3; }
     ensure_prereqs() { echo "ENSURE"; }
     github_signin() { echo "SIGNIN"; }
-    command() { if [ "$1" = -v ] && [ "$2" = gh ]; then return 1; fi; builtin command "$@"; }
+    MISSING=""
+    command() { if [ "$1" = -v ]; then case " $MISSING " in *" $2 "*) return 1 ;; esac; fi; builtin command "$@"; }
     APP_SLUG=JConeLab/RenAndStimPi SIGNIN_REACHED=0 INVENTORY_RUN=1
+    MISSING=gh
     out="$(signin_fallback || true)"
-    case "$out" in *"REFUSED: --inventory installs nothing, and signing in to GitHub here needs gh"*) ;; *) echo "    got: $out"; exit 1 ;; esac
-    case "$out" in *ENSURE*|*SIGNIN*) echo "    got: $out"; exit 1 ;; esac
-    INVENTORY_RUN=0
+    case "$out" in *"REFUSED: --inventory installs nothing, and signing in to GitHub here needs gh, which is not installed. To see the inventory, install the GitHub CLI (https://github.com/cli/cli/blob/trunk/docs/install_linux.md), then run the same command again. Without --inventory, the command reinstalls. Nothing was changed."*) ;; *) echo "    got (no gh): $out"; exit 1 ;; esac
+    case "$out" in *ENSURE*|*SIGNIN*) echo "    got (no gh): $out"; exit 1 ;; esac
+    MISSING=git
+    out="$(signin_fallback || true)"
+    case "$out" in *"needs git, which is not installed. To see the inventory, install git (sudo apt-get install git), then"*) ;; *) echo "    got (no git): $out"; exit 1 ;; esac
+    MISSING=curl
+    out="$(signin_fallback || true)"
+    [ "$out" = "SIGNIN" ] || { echo "    got (no curl): $out"; exit 1; }
+    MISSING="" INVENTORY_RUN=0
     out="$(signin_fallback || true)"
     [ "$out" = "ENSURE${NL}SIGNIN" ] || { echo "    got (full run): $out"; exit 1; }
 ); then
-    echo "  ok  - --inventory never installs a package: no gh means a refusal, where a full run installs it"; PASS=$((PASS + 1))
+    echo "  ok  - --inventory never installs a package: no git or gh is a refusal that says how to install it, no curl is no refusal; a full run installs what is missing"; PASS=$((PASS + 1))
 else
-    echo "  FAIL - --inventory never installs a package: no gh means a refusal, where a full run installs it"; FAIL=$((FAIL + 1))
+    echo "  FAIL - --inventory never installs a package: no git or gh is a refusal that says how to install it, no curl is no refusal; a full run installs what is missing"; FAIL=$((FAIL + 1))
+fi
+# shellcheck disable=SC2034,SC2329  # read and called by the functions loaded with eval
+if (
+    # gh's git helper lines go back as they were, in place, in the file that
+    # git config --global writes: the record and restore loaded alone, with git.
+    eval "$(sed -n -e '/^_gh_git_config_file() {/,/^}/p' -e '/^_gh_helper_record() {/,/^}/p' \
+        -e '/^_save_gh_git_helpers() {/,/^}/p' -e '/^_restore_gh_git_helper() {/,/^}/p' \
+        -e '/^_restore_gh_git_helpers() {/,/^}/p' "$SCRIPT")"
+    _log() { :; }
+    t="$(mktemp -d)"
+    trap 'rm -rf "$t"' EXIT
+    export HOME="$t/h" XDG_CONFIG_HOME="$t/h/.config" GIT_CONFIG_NOSYSTEM=1
+    unset GIT_CONFIG_GLOBAL
+    mkdir -p "$HOME"
+    setup_git() {   # as gh auth setup-git, through git config --global
+        local h
+        for h in github.com gist.github.com; do
+            git config --global --replace-all "credential.https://$h.helper" ""
+            git config --global --add "credential.https://$h.helper" "!/usr/bin/gh auth git-credential"
+        done
+    }
+    fail() { echo "    $*"; exit 1; }
+    # No file before: none after.
+    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
+    [ ! -e "$HOME/.gitconfig" ] || fail "no ~/.gitconfig before, one after: $(cat "$HOME/.gitconfig")"
+    # Values git config must quote (a newline, quotes, $ and !), then another section.
+    git config --global --add credential.https://github.com.helper "!f() { echo a
+b; }; f"
+    git config --global --add credential.https://github.com.helper "it's \"q\" \$HOME !x"
+    git config --global credential.helper store
+    cp "$HOME/.gitconfig" "$t/before"
+    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
+    cmp -s "$t/before" "$HOME/.gitconfig" || fail "not as before: $(cat "$HOME/.gitconfig")"
+    # A file git cannot read is left alone.
+    printf '[broken\n' > "$HOME/.gitconfig"
+    cp "$HOME/.gitconfig" "$t/before"
+    _save_gh_git_helpers
+    [ "$GH_HELPER_GITHUB" = unknown ] || fail "an unreadable file recorded as: $GH_HELPER_GITHUB"
+    _restore_gh_git_helpers
+    cmp -s "$t/before" "$HOME/.gitconfig" || fail "an unreadable file was changed"
+    # Only the XDG file: setup-git writes it, it is put back, and no ~/.gitconfig appears.
+    rm -f "$HOME/.gitconfig"
+    mkdir -p "$XDG_CONFIG_HOME/git"
+    printf '[credential "https://github.com"]\n\thelper = other\n[credential]\n\thelper = store\n' > "$XDG_CONFIG_HOME/git/config"
+    cp "$XDG_CONFIG_HOME/git/config" "$t/before"
+    _save_gh_git_helpers
+    [ "$GH_HELPERS_FILE" = "$XDG_CONFIG_HOME/git/config" ] || fail "the XDG file not chosen: $GH_HELPERS_FILE"
+    setup_git; _restore_gh_git_helpers
+    { cmp -s "$t/before" "$XDG_CONFIG_HOME/git/config" && [ ! -e "$HOME/.gitconfig" ]; } || fail "the XDG file not as before: $(cat "$XDG_CONFIG_HOME/git/config")"
+    # GIT_CONFIG_GLOBAL: that file.
+    export GIT_CONFIG_GLOBAL="$t/global"
+    printf '[credential "https://github.com"]\n\thelper = other\n' > "$GIT_CONFIG_GLOBAL"
+    cp "$GIT_CONFIG_GLOBAL" "$t/before"
+    _save_gh_git_helpers; setup_git; _restore_gh_git_helpers
+    cmp -s "$t/before" "$GIT_CONFIG_GLOBAL" || fail "GIT_CONFIG_GLOBAL's file not as before: $(cat "$GIT_CONFIG_GLOBAL")"
+); then
+    echo "  ok  - gh's git helper lines go back as they were, in place, in the file git config --global writes (none, quoted values, unreadable, XDG, GIT_CONFIG_GLOBAL)"; PASS=$((PASS + 1))
+else
+    echo "  FAIL - gh's git helper lines go back as they were, in place, in the file git config --global writes (none, quoted values, unreadable, XDG, GIT_CONFIG_GLOBAL)"; FAIL=$((FAIL + 1))
 fi
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (

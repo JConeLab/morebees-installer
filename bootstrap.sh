@@ -247,7 +247,9 @@ PREREQS_INSTALLED="" # what ensure_prereqs installed with apt-get in this run, i
 KEY_STEPS_RAN=0      # provision_deploy_key ran the release's deploy-key script in this run
 INVENTORY_RUN=0      # --inventory through the target release's installer (inventory_run)
 GH_HELPERS_SAVED=0   # _save_gh_git_helpers recorded gh's git helper lines, before github_signin's setup-git
-GH_HELPER_GITHUB=""  # ... github.com's: its values, one a line, then git config's status on the last line
+GH_HELPERS_FILE=""   # ... in the file that setup-git writes (_gh_git_config_file)
+GH_HELPERS_FILE_NEW=0 # ... which did not exist yet
+GH_HELPER_GITHUB=""  # ... github.com's, as _gh_helper_record gives them
 GH_HELPER_GIST=""    # ... gist.github.com's, the same way
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -467,40 +469,93 @@ github_signin() {
     ok "GitHub access to $APP_SLUG confirmed"
 }
 
+# _gh_git_config_file: the file that git config --global writes, and so gh auth
+# setup-git (git's builtin/config.c): GIT_CONFIG_GLOBAL when it is set; otherwise
+# ~/.gitconfig, unless that cannot be read and the XDG file can.
+_gh_git_config_file() {
+    local xdg="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+    if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
+        printf '%s\n' "$GIT_CONFIG_GLOBAL"
+    elif [[ ! -r "$HOME/.gitconfig" && -r "$xdg" ]]; then
+        printf '%s\n' "$xdg"
+    else
+        printf '%s\n' "$HOME/.gitconfig"
+    fi
+}
+
+# _gh_helper_record <key>: the key's values in GH_HELPERS_FILE, in order, after
+# "values " and quoted for eval (any byte but NUL, an empty value included: gh
+# writes one to cut the chain of helpers); "absent" when it has none; "unknown"
+# when git cannot read the file, which is then left alone.
+_gh_helper_record() {
+    local v rec="" rc=0
+    git config --file "$GH_HELPERS_FILE" --get-all "$1" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) ;;
+        1) printf 'absent'; return 0 ;;
+        *) printf 'unknown'; return 0 ;;
+    esac
+    while IFS= read -r -d '' v; do
+        rec+="$(printf '%q' "$v") "
+    done < <(git config --file "$GH_HELPERS_FILE" --get-all -z "$1" 2>/dev/null)
+    printf 'values %s' "$rec"
+}
+
 # _save_gh_git_helpers: record gh's git helper lines (github.com's and
 # gist.github.com's) as they are, before gh auth setup-git writes them, so that a
 # run that must leave them as it found them (--inventory) can put them back.
 _save_gh_git_helpers() {
-    GH_HELPER_GITHUB="$(git config --global --get-all "credential.https://github.com.helper" 2>/dev/null; printf '%s' "$?")"
-    GH_HELPER_GIST="$(git config --global --get-all "credential.https://gist.github.com.helper" 2>/dev/null; printf '%s' "$?")"
+    GH_HELPERS_FILE="$(_gh_git_config_file)"
+    GH_HELPERS_FILE_NEW=0
+    [[ -e "$GH_HELPERS_FILE" || -L "$GH_HELPERS_FILE" ]] || GH_HELPERS_FILE_NEW=1
+    GH_HELPER_GITHUB="$(_gh_helper_record "credential.https://github.com.helper")"
+    GH_HELPER_GIST="$(_gh_helper_record "credential.https://gist.github.com.helper")"
     GH_HELPERS_SAVED=1
 }
 
-# _restore_gh_git_helper <key> <recorded>: the key's values back as recorded:
-# none when git config found none (any status but 0), else each value in order,
-# an empty one included (gh writes one to cut the chain of helpers).
+# _restore_gh_git_helper <key> <record>: the key as recorded. Values that are as
+# recorded stay where they are; others are put back in place (--replace-all keeps
+# the place of the key's first line), or the key goes when it had none. A
+# valueless helper line comes back with an empty value: git config cannot write
+# one.
 _restore_gh_git_helper() {
-    local key="$1" rec="$2" rc vals v
-    rc="${rec##*$'\n'}"
-    vals="${rec%"$rc"}"
-    git config --global --unset-all "$key" >/dev/null 2>&1 || true
-    [[ "$rc" == 0 ]] || return 0
-    while IFS= read -r v; do
-        git config --global --add "$key" "$v" >/dev/null 2>&1 || true
-    done <<< "${vals%$'\n'}"
+    local key="$1" rec="$2" v
+    local -a vals=()
+    [[ "$rec" == absent || "$rec" == "values "* ]] || return 0
+    [[ "$(_gh_helper_record "$key")" != "$rec" ]] || return 0
+    if [[ "$rec" == absent ]]; then
+        git config --file "$GH_HELPERS_FILE" --unset-all "$key" >/dev/null 2>&1 || true
+        return 0
+    fi
+    eval "vals=(${rec#values })"
+    git config --file "$GH_HELPERS_FILE" --replace-all "$key" "${vals[0]}" >/dev/null 2>&1 || true
+    for v in "${vals[@]:1}"; do
+        git config --file "$GH_HELPERS_FILE" --add "$key" "$v" >/dev/null 2>&1 || true
+    done
 }
 
 _restore_gh_git_helpers() {
     [[ "$GH_HELPERS_SAVED" == 1 ]] || return 0
     _restore_gh_git_helper "credential.https://github.com.helper" "$GH_HELPER_GITHUB"
     _restore_gh_git_helper "credential.https://gist.github.com.helper" "$GH_HELPER_GIST"
+    # A file that setup-git created, and that is empty again, goes too.
+    if [[ "$GH_HELPERS_FILE_NEW" == 1 && -f "$GH_HELPERS_FILE" && ! -L "$GH_HELPERS_FILE" \
+            && ! -s "$GH_HELPERS_FILE" ]]; then
+        rm -f "$GH_HELPERS_FILE"
+    fi
     _log "gh's git helper lines put back as github_signin found them"
 }
 
 _remove_gh_git_helpers() {
     # gh auth setup-git writes, per host, an empty helper (which cuts the chain
     # of helpers) and then "!<path>/gh auth git-credential". Without a session
-    # they serve nothing, so both go; another tool's helper stays.
+    # they serve nothing, so both go; another tool's helper stays. On the
+    # --inventory route they are put back as github_signin found them instead
+    # (_restore_gh_git_helpers): removed first, git would drop the emptied
+    # section, and the lines would come back at the end of the file.
+    if [[ "$INVENTORY_RUN" == 1 && "$GH_HELPERS_SAVED" == 1 ]]; then
+        return 0
+    fi
     local key rest
     for key in "credential.https://github.com.helper" "credential.https://gist.github.com.helper"; do
         git config --global --get-all "$key" >/dev/null 2>&1 || continue
@@ -2985,15 +3040,21 @@ signin_fallback() {
     [[ "$SIGNIN_REACHED" == 1 ]] && return 0
     warn "this Pi's deploy key could not reach $APP_SLUG; signing in to GitHub instead."
     if [[ "$INVENTORY_RUN" == 1 ]]; then
-        # --inventory installs nothing: ensure_prereqs would install with apt.
-        local cmd
-        for cmd in git curl gh; do
-            command -v "$cmd" >/dev/null 2>&1 || refuse \
-                "--inventory installs nothing, and signing in to GitHub here needs $cmd, which is not installed." \
-                "Install it, or run the one-line command without --inventory. Nothing was changed."
+        # --inventory installs nothing, so not ensure_prereqs (apt-get): the
+        # sign-in itself needs only git and gh (github_signin).
+        local cmd how
+        for cmd in git gh; do
+            command -v "$cmd" >/dev/null 2>&1 && continue
+            case "$cmd" in
+                git) how="install git (sudo apt-get install git)" ;;
+                *) how="install the GitHub CLI (https://github.com/cli/cli/blob/trunk/docs/install_linux.md)" ;;
+            esac
+            refuse "--inventory installs nothing, and signing in to GitHub here needs $cmd, which is not installed." \
+                "To see the inventory, $how, then run the same command again. Without --inventory, the command reinstalls. Nothing was changed."
         done
+    else
+        ensure_prereqs
     fi
-    ensure_prereqs
     github_signin
 }
 
@@ -3117,17 +3178,21 @@ _words_list() {
 # on to the installer: one that can reinstall ignores it there; an older one
 # stops with "Unknown option".
 refuse_reinstall_flags_uninstalled() {
-    local has="$1" instead="$2" found n
+    local has="$1" instead="$2" found n note=""
     shift 2
     found="$(_reinstall_flags "$@" | awk '!seen[$0]++')"
     [[ -n "$found" ]] || return 0
     BOOTSTRAP_STEP="reinstall-flags"
+    # A bare --reinstall, or one with another value: say what it takes.
+    if [[ $'\n'"$found"$'\n' == *$'\n--reinstall\n'* ]]; then
+        note="(--reinstall takes keep or delete: keep goes on to the installer here, delete has nothing to delete.)"
+    fi
     n="$(printf '%s\n' "$found" | wc -l | tr -d ' ')"
     if [[ "$n" == 1 ]]; then
-        refuse "$found needs a finished MoreBees install, and $has." \
+        refuse "$found needs a finished MoreBees install, and $has." ${note:+"$note"} \
                "${instead/@/it} Nothing was changed."
     fi
-    refuse "$(printf '%s\n' "$found" | _words_list) need a finished MoreBees install, and $has." \
+    refuse "$(printf '%s\n' "$found" | _words_list) need a finished MoreBees install, and $has." ${note:+"$note"} \
            "${instead/@/them} Nothing was changed."
 }
 
@@ -3155,7 +3220,7 @@ refuse_reinstall_flags_terminal() {
 
 # inventory_run <args...>: --inventory on an installed Pi (B1). It only reads,
 # so it goes on its own (or with --verbose), as the installer itself requires
-# (--help wins, as there); it never meets the NVMe check, never installs a
+# (with --help, main asks for help instead); it never meets the NVMe check, never installs a
 # package (signin_fallback refuses instead) and leaves GitHub as it found it
 # (_inventory_leave_github). When a full run would reinstall the installed
 # release (~/rso/current at a tag, no other RSO_GIT_REF, no unfinished reinstall
@@ -3167,10 +3232,6 @@ refuse_reinstall_flags_terminal() {
 inventory_run() {
     BOOTSTRAP_STEP="inventory"
     local a
-    # --help wins, as in the installer itself: the installed release's prints it.
-    if _args_have --help "$@" || _args_have -h "$@"; then
-        installed_info_run "$@"
-    fi
     for a in "$@"; do
         case "$a" in
             --inventory | --verbose) ;;
@@ -3793,7 +3854,8 @@ main() {
             fi
             if [[ "$PROVISIONED" == 1 ]]; then
                 info "MoreBees is already installed on this Pi${O:+ ($O)}; the bootstrap changes nothing in ~/projects or ~/rso."
-                if _args_have --inventory "$@"; then
+                # --help wins over --inventory, as in the installer itself (below).
+                if _args_have --inventory "$@" && ! _args_have --help "$@" && ! _args_have -h "$@"; then
                     inventory_run "$@"
                 fi
                 if _has_only "$@"; then
@@ -3828,7 +3890,13 @@ main() {
                         warn "$next, which finishes or undoes it first; this shows ~/rso/current's installer."
                         [[ -z "$cond" ]] || warn "$cond"
                     fi
-                    installed_info_run "$@"
+                    # Without --inventory: the help is the installed release's, and
+                    # one without --inventory (v0.5.1 and older) would stop at it.
+                    local a info_args=()
+                    for a in "$@"; do
+                        [[ "$a" == --inventory ]] || info_args+=("$a")
+                    done
+                    installed_info_run ${info_args[@]+"${info_args[@]}"}
                 fi
                 # A reinstall that has not finished, with an installer still
                 # running (that reinstall, most likely): stop before a sign-in,
