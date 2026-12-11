@@ -1498,13 +1498,15 @@ check "an ordinary run removes the copy without sudo" \
 done_sb
 
 echo "25. a successful hand-off forwards the reinstall options unchanged"
+# (--inventory is not among them: on an installed Pi it goes to the installed
+# release's installer, as --help does; section 142.)
 installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
-run_bootstrap -- --standalone --reinstall delete --confirm-delete=rig-01 --inventory \
+run_bootstrap -- --standalone --reinstall delete --confirm-delete=rig-01 \
     --skip-phase 20 --allow-older-release --non-interactive
 check "exit 0, to v0.5.0" eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0"'
 check "every option, in order, without --standalone" \
-    test "$(grep '^arg=' "$CUR_SB/installer_call.txt" | tr '\n' ' ')" = "arg=--reinstall arg=delete arg=--confirm-delete=rig-01 arg=--inventory arg=--skip-phase arg=20 arg=--allow-older-release arg=--non-interactive "
+    test "$(grep '^arg=' "$CUR_SB/installer_call.txt" | tr '\n' ' ')" = "arg=--reinstall arg=delete arg=--confirm-delete=rig-01 arg=--skip-phase arg=20 arg=--allow-older-release arg=--non-interactive "
 done_sb
 installed_sandbox v0.5.0 yes
 add_release v0.5.1 yes
@@ -4142,28 +4144,60 @@ check "... the trashed release keeps its origin" \
     test "$(sgit -C "$h/rso/.morebees-trash-20261210T120000Z-42/01" remote get-url origin)" = "$release_origin"
 done_sb
 
-echo "142. --inventory on an installed Pi asks the installed release's installer; the reinstall's flags on a Pi with no finished install are refused (B1, B9)"
+echo "142. --inventory reads only, through the installed or the target release's installer; the reinstall's flags on a Pi with no finished install are refused (B1, B9)"
 installed_sandbox v0.5.2 full
+as_pi5_nvme "$KC3000"
+keep_line
 run_bootstrap -- --standalone --inventory
-check "--inventory: exit 0, the installed release's installer ran as the operator, with --inventory" \
+check "--inventory, the installed release's installer has it: exit 0, that installer ran as the operator, with --inventory" \
     eval 'rc_is 0 && call_has "arg=--inventory" && grep -q "^installer=$CUR_SB/home/rso/current/installers/standalone/install_standalone.sh$" "$CUR_SB/installer_call.txt"'
-check "... no sudo, no sign-in, no temporary copy" \
-    eval '! grep -q "^sudo " "$CUR_SB/events.log" && no_event "gh auth" && out_hasnt "temporary local copy" && out_has "asking the installed release'"'"'s installer"'
+check "... no sudo, no sign-in, no temporary copy, and no NVMe change on a drive known to disconnect" \
+    eval '! grep -q "^sudo " "$CUR_SB/events.log" && no_event "gh auth" && test ! -e "$CUR_SB/home/.cache/morebees" && line_kept'
 check "... and no install claimed" out_hasnt "is installed."
 done_sb
-installed_sandbox v0.5.1 yes
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+as_pi5_nvme "$KC3000"
+keep_line
 run_bootstrap -- --standalone --inventory
-check "--inventory with an installed installer from before it: exit 3, nothing run, and what to do instead" \
-    eval 'rc_is 3 && no_event "installer ran" && out_has "The installed release (v0.5.1) has no --inventory to ask: the first release with it is planned for v0.5.2." && out_has "run the one-line command without --inventory: the installer shows what it found and asks before it changes anything (c cancels). Nothing was changed."'
-check "... no sign-in" no_event "gh auth"
+check "--inventory, the installed installer lacks it: the target release's installer answers, from the temporary copy, as the operator" \
+    eval 'rc_is 0 && call_has "release=v0.5.2" && call_has "RSO_GIT_REF=v0.5.2" && call_has "MB_REINSTALL_SOURCE=bootstrap" && call_has "arg=--inventory"'
+check "... no sudo, no NVMe change, the copy removed, and the run ends with nothing installed" \
+    eval '! grep -q "^sudo " "$CUR_SB/events.log" && line_kept && no_build_left && out_has "Done; nothing was installed." && out_hasnt "is installed."'
+check "... the bootstrap says what it changed before it asks" \
+    eval 'out_before "before this hand-off, the bootstrap changed nothing on this Pi." "asking the MoreBees v0.5.2 installer, run from the temporary copy as you"'
 done_sb
-installed_sandbox v0.5.1 yes
+installed_sandbox v0.4.9 no
+add_release v0.5.0 yes
+run_bootstrap -- --standalone --inventory
+check "--inventory, and the target release's installer lacks it too: exit 3, nothing run" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "The MoreBees v0.5.0 installer has no --inventory to ask (the first release with it is planned for v0.5.2). Nothing was changed." && no_build_left'
+done_sb
+installed_sandbox v0.5.2 full
+add_release v0.5.3 full
+run_bootstrap RSO_GIT_REF=v0.5.3 -- --standalone --inventory
+check "--inventory with RSO_GIT_REF naming another release: that release's installer answers, not the installed one" \
+    eval 'rc_is 0 && call_has "release=v0.5.3" && call_has "RSO_GIT_REF=v0.5.3" && out_has "Done; nothing was installed."'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
 write_journal v0.5.2
 run_bootstrap -- --standalone --inventory
-check "--inventory on a Pi with a reinstall's journal and an installer from before it: exit 3, the journal's note and the blocked note" \
-    eval 'rc_is 3 && no_event "installer ran" && out_has "A reinstall has not finished on this Pi: a full run hands it to the installer of" && out_has "has no --inventory to ask. Nothing was changed." && out_has "MoreBees stays blocked" && out_hasnt "c cancels"'
+check "--inventory on a Pi with a reinstall's journal: the journal's release answers, nothing installed" \
+    eval 'rc_is 0 && call_has "release=v0.5.2" && call_has "arg=--inventory" && out_has "Done; nothing was installed."'
 done_sb
-for flags in "--reinstall delete --confirm-delete=testpi" "--reinstall=delete" "--confirm-delete=testpi" "--inventory"; do
+installed_sandbox v0.5.2 full
+as_pi5_nvme "$KC3000"
+keep_line
+run_bootstrap -- --standalone --inventory --only 20
+check "--inventory with --only: refused before any check that could change the Pi, as the installer itself refuses it" \
+    eval 'rc_is 3 && no_event "installer ran" && line_kept && ! grep -q "^sudo " "$CUR_SB/events.log" && out_has "--inventory only reads, so it goes on its own (or with --verbose), not with --only. Nothing was changed."'
+done_sb
+installed_sandbox v0.5.2 full
+run_bootstrap -- --standalone --inventory --verbose
+check "--inventory with --verbose: allowed, passed on" eval 'rc_is 0 && call_has "arg=--inventory" && call_has "arg=--verbose"'
+done_sb
+for flags in "--reinstall=delete" "--confirm-delete=testpi" "--confirm-delete testpi" "--inventory"; do
     fresh_sandbox
     # shellcheck disable=SC2086  # the flags are split on purpose
     run_bootstrap -- --standalone $flags
@@ -4175,11 +4209,26 @@ for flags in "--reinstall delete --confirm-delete=testpi" "--reinstall=delete" "
     done_sb
 done
 fresh_sandbox
+run_bootstrap -- --standalone --reinstall delete --confirm-delete=testpi
+check "a new Pi, the Delete pair: both named in one refusal, before the sign-in" \
+    eval 'rc_is 3 && out_has "--reinstall delete and --confirm-delete need a finished MoreBees install, and this Pi has no MoreBees install." && out_has "Run the one-line command without them to install MoreBees. Nothing was changed." && no_event "gh auth login"'
+done_sb
+fresh_sandbox
+run_bootstrap -- --terminal --inventory --confirm-delete=x
+check "the Terminal PC role: the standalone installer's options refused before the sign-in" \
+    eval 'rc_is 3 && out_has "The lab setup wizard does not take the standalone Pi installer'"'"'s --inventory and --confirm-delete." && no_event "gh auth login" && no_event "installer ran"'
+done_sb
+fresh_sandbox
+run_bootstrap -- --terminal --reinstall keep
+check "the Terminal PC role: --reinstall keep refused too (the wizard takes no --reinstall)" \
+    eval 'rc_is 3 && out_has "The lab setup wizard does not take the standalone Pi installer'"'"'s --reinstall." && no_event "gh auth login"'
+done_sb
+fresh_sandbox
 run_bootstrap -- --standalone --reinstall keep --non-interactive
-check "a new Pi, --reinstall keep: not refused; the installer gets it and installs" \
+check "a new Pi, --reinstall keep: not refused; the installer gets it" \
     eval 'rc_is 0 && event "installer ran" && call_has "arg=--reinstall" && call_has "arg=keep"'
-check "... and before the hand-off the bootstrap says what it changed itself" \
-    eval 'out_has "before this hand-off, the bootstrap itself: signed in to GitHub" && out_has "cloned or updated ~/projects/RenAndStimPi" && out_has "ran this Pi'"'"'s deploy-key steps"'
+check "... and just before the hand-off the bootstrap says what it changed itself" \
+    eval 'out_before "before this hand-off, the bootstrap itself: signed in to GitHub" "handing off to the MoreBees standalone-Pi installer" && out_has "cloned or updated ~/projects/RenAndStimPi" && out_has "What the installer reports from here covers only what the installer does."'
 done_sb
 unfinished_sandbox
 run_bootstrap -- --standalone --reinstall delete
@@ -4188,11 +4237,36 @@ check "an install that stopped part way, --reinstall delete: exit 3, before the 
 done_sb
 installed_sandbox v0.5.0 yes
 run_bootstrap -- --standalone --reinstall keep --non-interactive
-check "a reinstall whose deploy key works: before the hand-off, the bootstrap says it changed nothing" \
-    eval 'rc_is 0 && event "installer ran" && out_has "before this hand-off, the bootstrap changed nothing on this Pi."'
-check "... and says so before the hand-off line" \
-    eval 'out_before "before this hand-off, the bootstrap changed nothing on this Pi." "handing off to the MoreBees v0.5.0 installer"'
+check "a reinstall whose deploy key works: just before the hand-off, the bootstrap says it changed nothing" \
+    eval 'rc_is 0 && event "installer ran" && out_before "before this hand-off, the bootstrap changed nothing on this Pi." "handing off to the MoreBees v0.5.0 installer"'
 done_sb
+# shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
+if (
+    # The note itself, each branch, loaded alone as section 19 loads semver_cmp.
+    eval "$(sed -n '/^_bootstrap_changes_note() {/,/^}/p' "$SCRIPT")"
+    info() { echo "$*"; }
+    gh() { :; }
+    stored=0
+    _stored_signin() { [ "$stored" = 1 ]; }
+    HOME=/home/pi
+    ok=1
+    want() { got="$(_bootstrap_changes_note | head -n 1)"; [ "$got" = "$1" ] || { echo "    got: $got"; echo "    want: $1"; ok=0; }; }
+    PREREQS_INSTALLED="git, curl, the GitHub CLI" DID_LOGIN=1 SIGNED_OUT=1 APP_DIR=/home/pi/projects/RenAndStimPi KEY_STEPS_RAN=1 SSH_VERIFIED=1
+    want "before this hand-off, the bootstrap itself: installed git, curl and the GitHub CLI; signed in to GitHub and out again; cloned or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key works)."
+    PREREQS_INSTALLED="curl" stored=1 SSH_VERIFIED=0
+    want "before this hand-off, the bootstrap itself: installed curl; signed in to GitHub (the sign-in could not be removed: see above); cloned or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key does not work yet)."
+    PREREQS_INSTALLED="" DID_LOGIN=0 SIGNED_OUT=1 stored=0 APP_DIR="" KEY_STEPS_RAN=0
+    want "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer."
+    DID_LOGIN=1 SIGNED_OUT=0
+    want "before this hand-off, the bootstrap itself: signed in to GitHub."
+    DID_LOGIN=0 SIGNED_OUT=0
+    want "before this hand-off, the bootstrap changed nothing on this Pi."
+    [ "$ok" = 1 ]
+); then
+    echo "  ok  - the note before a hand-off, each of its branches"; PASS=$((PASS + 1))
+else
+    echo "  FAIL - the note before a hand-off, each of its branches"; FAIL=$((FAIL + 1))
+fi
 
 echo
 echo "== $PASS passed, $FAIL failed =="

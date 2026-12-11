@@ -152,15 +152,20 @@ when the Pi's own deploy key cannot fetch the release it needs.
   refusal also says that MoreBees stays blocked and how that ends; only the
   refusal of the two opposite NVMe flags, which comes before the Pi is read, does
   not.
-- **`--help`, `--dry-run` or `--inventory`** without `--only` runs the installed
-  release's installer with your arguments, as you and not as root, with no sign-in
-  and no NVMe check: it prints its help, its plan, or what it finds on the Pi and
-  what a reinstall would do, and changes nothing. `--inventory` needs an installed
-  release whose installer has it (the first is planned for v0.5.2); with an older
-  one the run stops, with nothing changed, and says to run the one-line command
-  without it instead: the installer then shows what it found and asks before it
-  changes anything. On a Pi with an unfinished reinstall it first says that a full
-  run hands the Pi to the release the journal names instead.
+- **`--help` or `--dry-run`** without `--only` runs the installed release's
+  installer with your arguments, as you and not as root: it prints its help or
+  its plan and changes nothing. On a Pi with an unfinished reinstall the bootstrap
+  first says that a full run hands the Pi to the release the journal names instead.
+- **`--inventory`** shows what a reinstall would do and changes nothing. It goes on
+  its own (or with `--verbose`), as the installer requires; with any other option
+  the run stops with exit 3. The installer that answers is the one a full run
+  would use, run as you, never as root, and with no NVMe check: the installed
+  release's, when a full run would reinstall that release and its installer has
+  `--inventory` (the first is planned for v0.5.2); otherwise the target release's
+  (`RSO_GIT_REF`, the release an unfinished reinstall names, or the newest that can
+  reinstall), from the temporary copy a full run would make, which may need a
+  sign-in to fetch; the run then ends with "Done; nothing was installed." When that
+  installer has no `--inventory` either, the run stops with nothing changed.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -193,10 +198,13 @@ when the Pi's own deploy key cannot fetch the release it needs.
 - On a Pi with no finished install (a new Pi, or one whose install stopped part
   way), `--reinstall delete`, `--confirm-delete` and `--inventory` have nothing to
   act on: the bootstrap refuses them with exit 3 before it signs in, clones or
-  sets up a deploy key, and says to run the one-line command without them.
-  `--reinstall keep` is passed on there, and the installer ignores it. Before it
-  hands over to a new Pi's installer, the bootstrap says what it changed itself
-  (tools it installed, a sign-in, the setup copy, the deploy key's steps).
+  sets up a deploy key, names each one given, and says to run the one-line command
+  without them. `--reinstall keep` is passed on there: an installer that can
+  reinstall (the first is planned for v0.5.2) ignores it, and an older one stops
+  with "Unknown option" after the bootstrap's own steps. Before it hands over to a
+  new Pi's installer, the bootstrap says what it changed itself (tools it
+  installed, a sign-in, the setup copy, the deploy key's steps), and that what the
+  installer reports covers only the installer.
 
 ## A Raspberry Pi 5 that starts from an NVMe drive
 
@@ -352,9 +360,11 @@ the install line with `--skip-taskpi --skip-ml --dev-mode`; the full lab: with
 
 Standalone-Pi flags: `--only <phases>`, `--skip-phase <phase>`, `--dry-run`,
 `--verbose`, `--non-interactive`, and on releases that can reinstall,
-`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory` (on an
-installed Pi, it goes to the installed release's installer, as `--help` does),
-`--allow-older-release`. For example, to re-run only the DAQ HAT library phase:
+`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory` (on its own;
+see [A Raspberry Pi that already has MoreBees](#a-raspberry-pi-that-already-has-morebees)),
+`--allow-older-release`. For the Terminal PC role the bootstrap refuses
+`--reinstall`, `--confirm-delete` and `--inventory`, which only the standalone
+installer takes, before it signs in. For example, to re-run only the DAQ HAT library phase:
 the install line with `--standalone --only 20`. Phases go by number; names (`daqhats`,
 `camera`) work with installers from v0.5.0-rc.1 on.
 

@@ -242,6 +242,7 @@ ACTIVITY_SHOWN=0     # this run has already printed INSTALLER_ACTIVITY
 JOURNAL_T_REFUSED=0  # the same run again would stop the same way: _blocked_note names RSO_GIT_REF
 PREREQS_INSTALLED="" # what ensure_prereqs installed with apt-get in this run, in words
 KEY_STEPS_RAN=0      # provision_deploy_key ran the release's deploy-key script in this run
+INVENTORY_RUN=0      # --inventory through the target release's installer (inventory_run)
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 
@@ -2515,6 +2516,7 @@ _has_only() {
 
 _has_info_flag() {
     # --help or --dry-run: the installer only prints, needing no root and no network.
+    # (--inventory only reads too; inventory_run routes it before the NVMe check.)
     local a
     for a in "$@"; do
         case "$a" in --help|-h|--dry-run) return 0 ;; esac
@@ -3015,53 +3017,134 @@ _installer_can_reinstall() {
     _installer_lists "$1" --reinstall
 }
 
-# inventory_check: --inventory on an installed Pi goes to the installed
-# release's installer, as --help does (B1): it only reads, so it runs as the
-# operator, with no sign-in, no temporary copy and no NVMe check. An installed
-# installer from before --inventory is refused here rather than turned into a
-# reinstall, which would end with "MoreBees <T> is installed" for a run that
-# installed nothing.
-inventory_check() {
-    BOOTSTRAP_STEP="inventory"
-    [[ -f "$CUR/$STANDALONE_ENTRY" ]] || return 0   # installed_info_run says there is none
-    _installer_lists "$CUR" --inventory && return 0
-    if [[ "$JOURNAL" == 1 ]]; then
-        refuse "The installed release${O:+ ($O)} has no --inventory to ask. Nothing was changed."
-    fi
-    refuse "The installed release${O:+ ($O)} has no --inventory to ask: the first release with it is planned for v0.5.2." \
-           "To see what a reinstall would do, run the one-line command without --inventory: the installer shows what it found and asks before it changes anything (c cancels). Nothing was changed."
-}
-
-# refuse_reinstall_flags_uninstalled <what this Pi has> <what to run instead>
-# <args...>: on a Pi with no finished install, --reinstall delete,
-# --confirm-delete and --inventory have nothing to act on, so they are refused
-# before the sign-in, the clone and the deploy key (B9). --reinstall keep is
-# harmless there: the installer ignores it.
-refuse_reinstall_flags_uninstalled() {
-    local has="$1" instead="$2" a prev="" bad=""
-    shift 2
+# _reinstall_flags <args...>: the reinstall's options among the arguments, in
+# words, one per line: --reinstall delete (either form), --confirm-delete
+# (either form) and --inventory. --reinstall keep is not one of them.
+_reinstall_flags() {
+    local a prev=""
     for a in "$@"; do
         case "$a" in
-            --inventory | --confirm-delete | --confirm-delete=*) bad="${a%%=*}" ;;
-            --reinstall=delete) bad="--reinstall delete" ;;
+            --inventory) echo "--inventory" ;;
+            --confirm-delete | --confirm-delete=*) echo "--confirm-delete" ;;
+            --reinstall=delete) echo "--reinstall delete" ;;
             delete)
-                if [[ "$prev" == --reinstall ]]; then bad="--reinstall delete"; fi
+                if [[ "$prev" == --reinstall ]]; then echo "--reinstall delete"; fi
                 ;;
         esac
-        [[ -z "$bad" ]] || break
         prev="$a"
     done
-    [[ -n "$bad" ]] || return 0
+}
+
+# _words_list: lines on stdin as "a", "a and b" or "a, b and c".
+_words_list() {
+    local w out="" last="" n=0
+    while IFS= read -r w; do
+        [[ -n "$w" ]] || continue
+        n=$((n + 1))
+        if [[ -n "$last" ]]; then out="${out:+$out, }$last"; fi
+        last="$w"
+    done
+    if [[ "$n" -le 1 ]]; then printf '%s\n' "$last"; else printf '%s and %s\n' "$out" "$last"; fi
+}
+
+# refuse_reinstall_flags_uninstalled <what this Pi has> <what to run instead,
+# with @ for the options> <args...>: on a Pi with no finished install, --reinstall delete,
+# --confirm-delete and --inventory have nothing to act on, so they are refused
+# before the sign-in, the clone and the deploy key (B9). --reinstall keep goes
+# on to the installer: one that can reinstall ignores it there; an older one
+# stops with "Unknown option".
+refuse_reinstall_flags_uninstalled() {
+    local has="$1" instead="$2" found n
+    shift 2
+    found="$(_reinstall_flags "$@" | awk '!seen[$0]++')"
+    [[ -n "$found" ]] || return 0
     BOOTSTRAP_STEP="reinstall-flags"
-    refuse "$bad needs a finished MoreBees install, and $has." \
-           "$instead Nothing was changed."
+    n="$(printf '%s\n' "$found" | wc -l | tr -d ' ')"
+    if [[ "$n" == 1 ]]; then
+        refuse "$found needs a finished MoreBees install, and $has." \
+               "${instead/@/it} Nothing was changed."
+    fi
+    refuse "$(printf '%s\n' "$found" | _words_list) need a finished MoreBees install, and $has." \
+           "${instead/@/them} Nothing was changed."
+}
+
+# refuse_reinstall_flags_terminal <args...>: the reinstall's options are the
+# standalone Pi installer's; the lab setup wizard does not take them, so they
+# are refused before the sign-in and the clone.
+refuse_reinstall_flags_terminal() {
+    local a w found=""
+    for a in "$@"; do
+        w=""
+        case "$a" in
+            --reinstall | --reinstall=*) w="--reinstall" ;;
+            --confirm-delete | --confirm-delete=*) w="--confirm-delete" ;;
+            --inventory) w="--inventory" ;;
+        esac
+        if [[ -n "$w" && $'\n'"$found"$'\n' != *$'\n'"$w"$'\n'* ]]; then
+            found="${found:+$found$'\n'}$w"
+        fi
+    done
+    [[ -n "$found" ]] || return 0
+    BOOTSTRAP_STEP="reinstall-flags"
+    refuse "The lab setup wizard does not take the standalone Pi installer's $(printf '%s\n' "$found" | _words_list)." \
+           "Nothing was changed."
+}
+
+# inventory_run <args...>: --inventory on an installed Pi (B1). It only reads,
+# so it goes on its own (or with --verbose), as the installer itself requires,
+# and never meets the NVMe check or sudo. When a full run would reinstall the
+# installed release (no other RSO_GIT_REF, no unfinished reinstall of another
+# release) and its installer has --inventory, that installer answers, as for
+# --help. Otherwise the target release's installer does, from the temporary
+# copy a full run would use, run as the operator (_inventory_from_build); the
+# run ends with "Done; nothing was installed."
+inventory_run() {
+    BOOTSTRAP_STEP="inventory"
+    local a
+    for a in "$@"; do
+        case "$a" in
+            --inventory | --verbose) ;;
+            *) refuse "--inventory only reads, so it goes on its own (or with --verbose), not with $a. Nothing was changed." ;;
+        esac
+    done
+    if { [[ -z "${RSO_GIT_REF:-}" ]] || [[ "${RSO_GIT_REF:-}" == "$O" ]]; } \
+            && { [[ "$JOURNAL" != 1 ]] || [[ -z "$JOURNAL_T" ]] || [[ "$JOURNAL_T" == "$O" ]]; } \
+            && _installer_can_reinstall "$CUR" && _installer_lists "$CUR" --inventory; then
+        installed_info_run "$@"
+    fi
+    INVENTORY_RUN=1
+    installed_full_run "$@"
+}
+
+# _inventory_from_build <args...>: the target release's installer, from the
+# temporary copy, answers --inventory as the operator; nothing is installed.
+_inventory_from_build() {
+    local rc=0
+    _installer_lists "$BUILD" --inventory || refuse \
+        "The MoreBees $REF installer has no --inventory to ask (the first release with it is planned for v0.5.2). Nothing was changed."
+    echo || true
+    _bootstrap_changes_note
+    info "asking the MoreBees $REF installer, run from the temporary copy as you, what a reinstall would do."
+    echo || true
+    INSTALLER_LOG="$STANDALONE_LOG"
+    _run_installer_cmd env RSO_GIT_REF="$REF" MB_REINSTALL_SOURCE=bootstrap \
+        bash "$BUILD/$STANDALONE_ENTRY" "$@" || rc=$?
+    finish_auth
+    echo || true
+    if [[ "$rc" == 0 ]]; then
+        ok "Done; nothing was installed."
+    else
+        warn "The MoreBees $REF installer's --inventory ended with status $rc: see its message above. Nothing was installed."
+    fi
+    [[ "$rc" != 5 ]] || rc=1
+    exit "$rc"
 }
 
 # _bootstrap_changes_note: just before a standalone hand-off, what this run
 # itself changed on the Pi, since an installer that stops says only what it
 # changed ("The installer changed nothing", B9; spec F23).
 _bootstrap_changes_note() {
-    local done=() d text="" tools="$PREREQS_INSTALLED" clone="$APP_DIR"
+    local done=() d text="" tools="$PREREQS_INSTALLED" clone="$APP_DIR" gone=0
     case "$tools" in
         *", "*) tools="${tools%, *} and ${tools##*, }" ;;
     esac
@@ -3069,10 +3152,19 @@ _bootstrap_changes_note() {
         "$HOME"/*) clone="~${clone#"$HOME"}" ;;
     esac
     [[ -z "$tools" ]] || done+=("installed $tools")
-    if [[ "$DID_LOGIN" == 1 && "$SIGNED_OUT" == 1 ]]; then
+    # Whether a sign-out removed the sign-in: gh's configuration says, with no
+    # network (_stored_signin); SIGNED_OUT only says one was tried.
+    if [[ "$SIGNED_OUT" == 1 ]] && command -v gh >/dev/null 2>&1 && ! _stored_signin; then
+        gone=1
+    fi
+    if [[ "$DID_LOGIN" == 1 && "$gone" == 1 ]]; then
         done+=("signed in to GitHub and out again")
+    elif [[ "$DID_LOGIN" == 1 && "$SIGNED_OUT" == 1 ]]; then
+        done+=("signed in to GitHub (the sign-in could not be removed: see above)")
     elif [[ "$DID_LOGIN" == 1 ]]; then
         done+=("signed in to GitHub")
+    elif [[ "$gone" == 1 ]]; then
+        done+=("signed out the GitHub sign-in that was already on this computer")
     fi
     [[ -z "$clone" ]] || done+=("cloned or updated $clone")
     if [[ "$KEY_STEPS_RAN" == 1 && "$SSH_VERIFIED" == 1 ]]; then
@@ -3088,6 +3180,7 @@ _bootstrap_changes_note() {
         text="${text:+$text; }$d"
     done
     info "before this hand-off, the bootstrap itself: $text."
+    info "What the installer reports from here covers only what the installer does."
 }
 
 reinstall_guidance_card() {
@@ -3240,6 +3333,9 @@ installed_full_run() {
     BOOTSTRAP_STEP="reinstall-check"
     if ! _installer_can_reinstall "$BUILD"; then
         reinstall_guidance_card
+    fi
+    if [[ "$INVENTORY_RUN" == 1 ]]; then
+        _inventory_from_build "$@"
     fi
     if [[ "$SIGNIN_REACHED" == 1 ]]; then
         # The deploy key failed earlier in this run: provision it as on a new
@@ -3588,6 +3684,9 @@ main() {
             fi
             if [[ "$PROVISIONED" == 1 ]]; then
                 info "MoreBees is already installed on this Pi${O:+ ($O)}; the bootstrap changes nothing in ~/projects or ~/rso."
+                if _args_have --inventory "$@"; then
+                    inventory_run "$@"
+                fi
                 if _has_only "$@"; then
                     [[ -z "${RSO_GIT_REF:-}" ]] \
                         || warn "RSO_GIT_REF is ignored with --only on an installed Pi: --only re-runs phases of the installed release."
@@ -3598,13 +3697,10 @@ main() {
                     nvme_power_check "$@"
                     installed_only_run "$@"
                 fi
-                if _has_info_flag "$@" || _args_have --inventory "$@"; then
+                if _has_info_flag "$@"; then
                     if [[ "$JOURNAL" == 1 ]]; then
                         warn "A reinstall has not finished on this Pi: a full run hands it to the installer of"
                         warn "${JOURNAL_T:-the release it was installing}, which finishes or undoes it first; this shows ~/rso/current's installer."
-                    fi
-                    if ! _has_info_flag "$@"; then
-                        inventory_check
                     fi
                     installed_info_run "$@"
                 fi
@@ -3621,7 +3717,7 @@ main() {
             # Stopped before phase 70's cutover: the steps of a new Pi finish it,
             # as running the one-liner again always did.
             refuse_reinstall_flags_uninstalled "the install on this Pi stopped part way" \
-                "Run the one-line command without it: it finishes the install." "$@"
+                "Run the one-line command without @: it finishes the install." "$@"
             info "An unfinished MoreBees install was found; finishing it."
             if [[ -n "$INSTALL_DIR" && "$INSTALL_DIR" != "$HOME/projects/RenAndStimPi" ]]; then
                 warn "The unfinished install used $INSTALL_DIR; this run installs into ~/projects/RenAndStimPi."
@@ -3631,8 +3727,10 @@ main() {
         fi
         if [[ "$INSTALLED" != 1 && "$JOURNAL" != 1 ]]; then
             refuse_reinstall_flags_uninstalled "this Pi has no MoreBees install" \
-                "Run the one-line command without it to install MoreBees." "$@"
+                "Run the one-line command without @ to install MoreBees." "$@"
         fi
+    else
+        refuse_reinstall_flags_terminal "$@"
     fi
     new_install "$@"
 }
