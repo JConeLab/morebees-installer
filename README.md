@@ -159,7 +159,8 @@ when the Pi's own deploy key cannot fetch the release it needs.
   its plan and changes nothing. On a Pi with an unfinished reinstall it first says
   which release a full run with the same `RSO_GIT_REF` hands the Pi to instead:
   `RSO_GIT_REF`'s, else the one the journal names, else the release a full run
-  picks.
+  picks. For `RSO_GIT_REF`'s, and for the one a full run picks, it also says when
+  a full run would stop instead, with nothing changed.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
