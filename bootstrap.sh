@@ -57,10 +57,11 @@
 # before phase 70's cutover is finished with the steps of a new Pi.
 #
 # On a Raspberry Pi 5 that starts from an NVMe drive, the NVMe power settings
-# are checked first (nvme_power_check): before the sign-in on a new Pi, and
-# before the hand-off on a provisioned one. When the bootstrap adds them to the
-# boot line it stops with status 5, because they take effect only at the next
-# boot: restart the Pi, then run the same command again.
+# are checked (nvme_power_check) on a new or unfinished Pi after the check that
+# no installer runs and before the sign-in, and on a provisioned one before the
+# hand-off. When the bootstrap adds them to the boot line it stops with status
+# 5, because they take effect only at the next boot: restart the Pi, then run
+# the same command again.
 #
 # Two roles, one bootstrap:
 #   terminal    (default on a PC) Lab setup wizard: Terminal PC install +
@@ -3807,11 +3808,25 @@ main() {
                 fi
                 if _has_info_flag "$@"; then
                     if [[ "$JOURNAL" == 1 ]]; then
-                        # The release resolve_reinstall_target starts from: RSO_GIT_REF, else the journal's.
-                        local next="${RSO_GIT_REF:-$JOURNAL_T}"
-                        [[ -n "$next" ]] || next="the release a full run picks (the installed one when its installer can reinstall, otherwise the newest)"
+                        # The release resolve_reinstall_target starts from: RSO_GIT_REF, else
+                        # the journal's, else its own pick. Only the journal's own target
+                        # started the reinstall; a full run may refuse the others, and the
+                        # note says when (resolve_reinstall_target, reinstall_guidance_card).
+                        local next cond=""
+                        if [[ -n "${RSO_GIT_REF:-}" && "${RSO_GIT_REF:-}" != "$JOURNAL_T" ]]; then
+                            next="$RSO_GIT_REF"
+                            local tags="a missing or older tag"
+                            if _args_have --allow-older-release "$@"; then tags="a missing tag"; fi
+                            cond="A full run refuses RSO_GIT_REF=$RSO_GIT_REF, with nothing changed, if it is a branch, a commit, $tags, or a release whose installer cannot reinstall."
+                        elif [[ -n "$JOURNAL_T" ]]; then
+                            next="$JOURNAL_T"
+                        else
+                            next="the release a full run picks (the installed one when its installer can reinstall, otherwise the newest)"
+                            cond="If neither can reinstall, a full run stops with nothing changed."
+                        fi
                         warn "A reinstall has not finished on this Pi: a full run${RSO_GIT_REF:+ with this RSO_GIT_REF} hands it to the installer of"
                         warn "$next, which finishes or undoes it first; this shows ~/rso/current's installer."
+                        [[ -z "$cond" ]] || warn "$cond"
                     fi
                     installed_info_run "$@"
                 fi

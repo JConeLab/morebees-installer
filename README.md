@@ -159,7 +159,8 @@ when the Pi's own deploy key cannot fetch the release it needs.
   its plan and changes nothing. On a Pi with an unfinished reinstall the bootstrap
   first says which release a full run with the same `RSO_GIT_REF` hands the Pi to
   instead: `RSO_GIT_REF`'s, else the one the journal names, else the release a
-  full run picks.
+  full run picks. For `RSO_GIT_REF`'s, and for the one a full run picks, it also
+  says when a full run would stop instead, with nothing changed.
 - **`--inventory`** shows what a reinstall would do and changes nothing: it
   installs no package, and leaves GitHub as it found it (a sign-in it needed is
   signed out at the end, one that was already there stays, and gh's git settings
