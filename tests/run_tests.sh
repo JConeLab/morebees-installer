@@ -3746,6 +3746,28 @@ check "a key the script cannot make: the run says so with the command to run onc
     eval 'rc_is 0 && out_has "could not set up the deploy key (its key or its SSH host block): the deploy-key script" && out_has "the key, ask the key registrar by hand" && out_has "--verify-first  # once the install has finished" && no_event "gh issue create" && no_event "gh repo deploy-key add" && out_hasnt "could not register the deploy key automatically" && event "installer ran"'
 done_sb
 unfinished_sandbox
+add_release v0.5.1 no
+mkdir -p "$CUR_SB/home/.ssh"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
+sgit -C "$CUR_SB/home/projects/RenAndStimPi" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a setup copy an earlier run left on the deploy key, whose key never worked: back on HTTPS before the fetch, then on the key once the registrar's key works" \
+    eval 'rc_is 0 && out_has "the checkout fetched through the deploy key, as an earlier run may have left it before the key" && out_hasnt "could not fetch from the app repository." && call_has "RSO_GIT_REF=v0.5.1" && out_has "the key registrar added the deploy key, and it works" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+mkdir -p "$CUR_SB/home/projects" "$CUR_SB/home/.ssh"
+sgit clone -q "$CUR_SB/remote.git" "$CUR_SB/home/projects/RenAndStimPi"
+sgit -C "$CUR_SB/home/projects/RenAndStimPi" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+run_bootstrap -- --terminal
+check "the terminal role's checkout on the deploy key, which works: left on the key, and fetched through it" \
+    eval 'rc_is 0 && event "wizard ran" && out_hasnt "the checkout fetched through the deploy key, as an earlier run" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+done_sb
+unfinished_sandbox
 mkdir -p "$CUR_SB/home/.ssh"
 : > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"

@@ -577,6 +577,14 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   ones. Once that release is out, remove the old lines with
   `ssh-keygen -R github.com` and `ssh-keygen -R '[ssh.github.com]:443'`, then run
   the install line again.
+- **"could not fetch from the app repository."** on a computer where an earlier
+  run stopped partway: a first run with bootstrap release 5 or earlier that
+  stopped after its deploy-key step had pointed the setup copy
+  (`~/projects/RenAndStimPi`) at the deploy key, and before the key was added,
+  left a copy that the key cannot fetch. With the standalone role, this release
+  puts such a copy back on HTTPS before fetching it, and back on the key once the
+  key works. Elsewhere, put it back by hand, then run the install line again:
+  `git -C ~/projects/RenAndStimPi remote set-url origin https://github.com/JConeLab/RenAndStimPi.git`.
 - **"could not set up the deploy key (its key or its SSH host block)"**: the
   deploy-key script could not make the key or write its SSH host block, and its
   own message just above says why (for example a `~/.ssh/config` you cannot

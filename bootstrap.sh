@@ -704,6 +704,29 @@ resolve_release_ref() {
     info "installing release: $REF"
 }
 
+# _checkout_back_on_https: with the standalone role, a setup copy on the
+# deploy-key alias is put back on HTTPS before it is fetched. A first run that
+# stopped after the app's key script pointed the copy at the alias (release 5
+# and earlier switch it before the key is checked) and before the key was added
+# left a copy that no later run could fetch (Jose, 2026-12-10). This run's
+# sign-in has just read the app repository over HTTPS (github_signin), so the
+# fetch works, and the key steps point the copy at the key again once the key
+# works (--verify-first). The terminal role keeps its alias: its wizard needs it.
+_checkout_back_on_https() {
+    local url err
+    [[ "$ROLE" == standalone ]] || return 0
+    url="$(_origin_url "$APP_DIR")"
+    [[ "$url" == "git@$DEPLOY_ALIAS:"* ]] || return 0
+    if err="$(git -C "$APP_DIR" remote set-url origin "https://github.com/$APP_SLUG.git" 2>&1)"; then
+        info "the checkout fetched through the deploy key, as an earlier run may have left it before the key"
+        info "worked: it fetches over HTTPS again, and goes back to the key once the key works"
+        _log "origin of $APP_DIR set back to HTTPS before the fetch (it was $url)"
+    else
+        warn "could not point the checkout in $APP_DIR back at HTTPS; the fetch goes through the deploy key"
+        _log "could not set the origin of $APP_DIR back to HTTPS: $(printf '%s\n' "$err" | tail -n 1)"
+    fi
+}
+
 ensure_app_clone() {
     BOOTSTRAP_STEP="clone-app"
     # Clone (or sync) the app at its canonical location, pinned to $REF.
@@ -711,6 +734,7 @@ ensure_app_clone() {
     APP_DIR="$HOME/projects/RenAndStimPi"
     if [[ -d "$APP_DIR/.git" ]]; then
         info "existing checkout at $APP_DIR -- syncing to $REF"
+        _checkout_back_on_https
         # --force: without it a tag moved upstream (mistag corrected at the
         # source) makes every rerun die here with a cryptic refusal.
         GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" fetch --tags --force origin \
