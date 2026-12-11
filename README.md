@@ -61,12 +61,14 @@ The application repository is **private**. On a new computer the bootstrap:
    registrar**, which adds it within about a minute when your account can read
    the app repository. This opens a public issue in this repository (see
    [Your GitHub sign-in](#your-github-sign-in)). Only when the registrar gives
-   no key that works does an admin's own sign-in add it. On a Raspberry Pi
-   installing MoreBees v0.5.1 or later, the computer first records GitHub's
-   published SSH host keys, which the bootstrap carries, so that its first SSH
-   connection checks that it reaches GitHub; and the checkout moves to the key
-   only once GitHub accepts it, so a key that does not work leaves it on HTTPS,
-   where it still updates with your sign-in.
+   no key that works does an admin's own sign-in add it. With the standalone
+   role (`--standalone`, the default on a Raspberry Pi) and MoreBees v0.5.1 or
+   later, whose key script takes `--key-only` and `--verify-first`, the computer
+   first records GitHub's published SSH host keys, which the bootstrap carries,
+   so that a host showing another key as GitHub's is refused; and the checkout
+   moves to the key only once GitHub accepts it. A key that does not work leaves
+   it on HTTPS, and the bootstrap says what its updates need then; a key that
+   GitHub registered is checked once more after the installer.
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
@@ -389,7 +391,7 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   the lab owns, so no person's admin rights are lent out, and the key does not
   depend on your sign-in afterwards. Only when the registrar gives no key that
   works does the bootstrap add the key with your own sign-in, which works for an
-  admin. On a Raspberry Pi installing MoreBees v0.5.1 or later it first asks
+  admin. With the standalone role and MoreBees v0.5.1 or later it first asks
   GitHub whether your account may add keys: an account that may not is told so,
   and the bootstrap does not try. A key it adds is then checked to be read-only,
   and one that GitHub lists as able to write is removed again.
@@ -439,7 +441,9 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   was already in `~/rso/current`, which the bootstrap leaves as it is (a release
   folder that a new install made is pointed at the key once the key works).
   While `~/rso/current` holds no release, the same holds for the checkout when
-  the computer has no deploy key: it fetches over HTTPS with the sign-in. The
+  it fetches over HTTPS with the sign-in: when the computer has no deploy key,
+  or, with the standalone role and MoreBees v0.5.1 or later, when its key did
+  not work, which leaves the checkout on HTTPS. The
   bootstrap says why the sign-in stays, prints the command that points the
   release at the key when the computer has one (it changes nothing until GitHub
   accepts the key), then how to sign out. A computer whose release fetches
@@ -525,10 +529,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
     above), or run the command again once GitHub can be reached.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
-  the key. When GitHub says that your account may not add keys, the bootstrap
-  says so and does not try (on a Raspberry Pi installing MoreBees v0.5.1 or
-  later, which also prints the public key there). When adding it with your own
-  sign-in failed without GitHub refusing
+  the key, or your sign-in added one that GitHub listed as able to write, which
+  the bootstrap removed again. When GitHub says that your account may not add
+  keys, the bootstrap says so and does not try (with the standalone role and
+  MoreBees v0.5.1 or later, which also print the public key there). When adding
+  it with your own sign-in failed without GitHub refusing
   it, the bootstrap says so: the key may be there anyway, tied to your sign-in
   (see [Your GitHub sign-in](#your-github-sign-in)).
   When the bootstrap opened a key request, it names it: the registrar's answer
@@ -542,9 +547,10 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 - **"the key registrar registered this computer's key ..., but it does not work
   from here yet"**: the key is on the app repository, so nothing more is needed
   from an admin. GitHub may need a minute more to accept a new key, or the
-  network blocks outbound SSH on port 22; on a Raspberry Pi with MoreBees
-  v0.5.1 or later, the bootstrap's check and the app's update checks also try
-  GitHub's SSH on port 443, so there the network blocks both. Run the printed
+  network blocks outbound SSH on port 22; with the standalone role and MoreBees
+  v0.5.1 or later, the bootstrap's check and the app's update checks use
+  GitHub's SSH on port 443 where port 22 does not answer, and the bootstrap
+  checks a registered key once more after the installer. Run the printed
   command later, or from a network that allows SSH to GitHub: it checks the key
   again and opens no new key request. If it prints the public key with GitHub's
   steps for adding it, skip those: the key is there. From MoreBees v0.5.1 the
@@ -556,14 +562,23 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   SSH to GitHub works, or put the release back with
   `git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git`.
 - **"Host key verification failed"** in the key's check: what answered as
-  GitHub did not show a host key that GitHub publishes. On a Raspberry Pi
-  installing MoreBees v0.5.1 or later, the bootstrap records those keys in
-  `~/.ssh/known_hosts` before the first SSH connection. Some networks intercept
-  SSH: try another network. If GitHub has replaced its keys since this
-  bootstrap was released, compare its page
+  GitHub showed another key than the ones recorded for it. With the standalone
+  role and MoreBees v0.5.1 or later, the bootstrap records GitHub's published
+  host keys in `~/.ssh/known_hosts` before the first SSH connection. Some
+  networks intercept SSH: try another network. If GitHub has replaced its keys
+  since this bootstrap was released, compare its page
   [GitHub's SSH key fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
-  with `ssh-keygen -l -F github.com`, and report the difference in this
-  repository's issues.
+  with `ssh-keygen -l -F github.com` and `ssh-keygen -l -F '[ssh.github.com]:443'`,
+  and report the difference in this repository's issues: a run of this
+  bootstrap adds its recorded keys again until a newer release carries the new
+  ones. Once that release is out, remove the old lines with
+  `ssh-keygen -R github.com` and `ssh-keygen -R '[ssh.github.com]:443'`, then run
+  the install line again.
+- **"could not set up the deploy key (its key or its SSH host block)"**: the
+  deploy-key script could not make the key or write its SSH host block, and its
+  own message just above says why (for example a `~/.ssh/config` you cannot
+  write). Fix that, then run the printed command. If it says GitHub refused the
+  key, ask the key registrar by hand (below) or an admin.
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63

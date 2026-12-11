@@ -17,22 +17,24 @@
 # a workflow in this repository, adds the key through the lab's GitHub App for
 # anyone who can read the app repository (request_key_from_registrar); an
 # admin's own sign-in adds it only when the registrar gives no key that works.
-# On a standalone Pi whose release's key script takes --key-only and
+# With the standalone role and a release whose key script takes --key-only and
 # --verify-first (MoreBees v0.5.1 and later), the key steps run in this order:
 # GitHub's published SSH host keys into ~/.ssh/known_hosts
 # (seed_github_host_keys), the key and its SSH host block (--key-only), its
 # registration, then the check, which switches the checkout to the key only once
 # GitHub accepts it (--verify-first), so a key that does not work leaves the
 # checkout on HTTPS. An admin's sign-in is asked first whether it may add keys,
-# and a key it adds is checked to be read-only. Older releases and the terminal
-# role keep the single call that switches the checkout first and checks after.
+# and a key it adds is checked to be read-only. A key that GitHub registered but
+# that did not work yet is checked once more after the installer, through the
+# release it built (_recheck_key). Older releases and the terminal role keep the
+# single call that switches the checkout first and checks after.
 # The sign-in is removed from this computer as soon as the deploy key works
 # (standalone Pi), or after the installer (terminal). There, and at the end of a
 # run whose key does not work, a sign-in, this run's or a reused one, stays only
 # where the release this computer runs fetches over HTTPS, since its updates use
-# it, or, while ~/rso/current holds no release, where the checkout has no deploy
-# key and fetches over HTTPS with it (finish_auth, _release_not_on_key,
-# _fetches_through_key). When the key
+# it, or, while ~/rso/current holds no release, where the checkout fetches over
+# HTTPS with it: it has no deploy key, or, with the newer key steps, a key that
+# did not work (finish_auth, _release_not_on_key, _fetches_through_key). When the key
 # works, a release folder that a new install's installer made is first pointed
 # at it; one that was there before is left as it is, and the run prints the
 # command that points it at the key (_point_at_key_line). A sign-in stored
@@ -119,8 +121,9 @@ DEPLOY_KEY="$HOME/.ssh/rso_deploy_ed25519"
 # GitHub's published SSH host keys (gh api meta --jq '.ssh_keys[]'; their SHA256
 # fingerprints are on GitHub's page "GitHub's SSH key fingerprints"), read on
 # 2026-12-10. seed_github_host_keys adds them to ~/.ssh/known_hosts before the
-# key's first SSH contact. If GitHub replaces them, replace these lines:
-# tests/run_tests.sh checks them against the published fingerprints.
+# key's first SSH contact. tests/run_tests.sh checks them against GitHub's
+# published fingerprints, which it copies (GITHUB_FPS); nothing compares them with
+# GitHub's live keys. If GitHub replaces them, replace both, and release again.
 GITHUB_HOST_KEYS=(
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
     "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg="
@@ -849,8 +852,9 @@ request_key_from_registrar() {
 }
 
 # _key_steps <deploy-key script>: that script takes --key-only and --verify-first
-# (MoreBees v0.5.1 and later), the key steps provision_deploy_key uses on a
-# standalone Pi. Every release since v0.2.5 lists its options in its header.
+# (MoreBees v0.5.1 and later), the key steps provision_deploy_key uses with the
+# standalone role. A script that has the options names them; older ones name
+# neither, anywhere in the file.
 _key_steps() {
     [[ -f "$1" ]] && grep -qF -- '--key-only' "$1" 2>/dev/null && grep -qF -- '--verify-first' "$1" 2>/dev/null
 }
@@ -859,20 +863,35 @@ _key_steps() {
 # With the newer steps (KEY_VF), --verify-first, which switches the checkout to the
 # key only once GitHub accepts it; else the single call of older releases, which
 # switches it first and checks after.
+# Its output is shown as it comes, less the script's own "then run again" line,
+# which names this run's checkout (a reinstall removes its temporary copy, and an
+# install retires the checkout): the run prints the command for ~/rso/current
+# instead. A check that fails on GitHub's host key gets a pointer to the README.
 _key_check() {
-    if [[ "$KEY_VF" == 1 ]]; then
-        bash "$2" --repo "$1" --verify-first
-    else
+    local line
+    if [[ "$KEY_VF" != 1 ]]; then
         bash "$2" --repo "$1"
+        return
     fi
+    bash "$2" --repo "$1" --verify-first 2>&1 | while IFS= read -r line; do
+        case "$line" in
+            "[deploy-key] then run again: "*) continue ;;
+        esac
+        printf '%s\n' "$line" || true
+        if [[ "$line" == *"Host key verification failed"* ]]; then
+            warn "GitHub's SSH host key did not match the keys this bootstrap carries: see \"Host key"
+            warn "verification failed\" in the README of $KEY_REGISTRAR_REPO."
+        fi
+    done
+    return "${PIPESTATUS[0]}"
 }
 
 # _ssh_words: what a network blocks when the key's check cannot reach GitHub.
-# --verify-first tries port 22, then GitHub's SSH over the HTTPS port; the single
-# call of older releases tries port 22 only.
+# --verify-first checks on port 22, or on GitHub's SSH over the HTTPS port where
+# port 22 does not answer; the single call of older releases uses port 22 only.
 _ssh_words() {
     if [[ "$KEY_VF" == 1 ]]; then
-        printf 'SSH to GitHub on port 22 and on port 443'
+        printf 'SSH to GitHub (port 22, or port 443 where port 22 does not answer)'
     else
         printf 'outbound ssh port 22'
     fi
@@ -881,13 +900,16 @@ _ssh_words() {
 # seed_github_host_keys: GitHub's published host keys (GITHUB_HOST_KEYS) into
 # ~/.ssh/known_hosts, for github.com and for GitHub's SSH over the HTTPS port
 # ([ssh.github.com]:443), before the key's first SSH contact. The deploy-key
-# script's check then confirms that it reaches GitHub, where it would otherwise
-# trust the first host key it is shown (StrictHostKeyChecking accept-new), and so
-# do the app's update checks, which read the same file. Only the lines not there
-# yet are added (ssh-keygen -F finds hashed ones too); nothing is removed. When
-# the file cannot be written, the check trusts the first key, as before.
+# script's check, and the app's update checks after it, which read the same
+# file, then refuse a host that shows another ED25519, ECDSA or RSA key as
+# GitHub's, where they would otherwise trust the first key they are shown
+# (StrictHostKeyChecking accept-new); a key of a type GitHub does not publish is
+# still taken on first use, as before. Only the lines not there yet are added
+# (ssh-keygen -F finds hashed ones too), after a newline when the file does not
+# end in one; nothing is removed. When the file cannot be written, the check
+# trusts the first key, as before.
 seed_github_host_keys() {
-    local kh="$HOME/.ssh/known_hosts" host key found added=0
+    local kh="$HOME/.ssh/known_hosts" host key found nl added=0
     if ! { mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"; } 2>/dev/null; then
         _log "could not prepare ~/.ssh for GitHub's host keys"
         return 0
@@ -900,7 +922,11 @@ seed_github_host_keys() {
                     continue
                 fi
             fi
-            if ! ( umask 077; printf '%s %s\n' "$host" "$key" >> "$kh" ) 2>/dev/null; then
+            nl=""
+            if [[ "$added" == 0 && -s "$kh" && -n "$(tail -c 1 "$kh" 2>/dev/null)" ]]; then
+                nl=$'\n'   # the file's last line has no newline: end it first
+            fi
+            if ! ( umask 077; printf '%s%s %s\n' "$nl" "$host" "$key" >> "$kh" ) 2>/dev/null; then
                 _log "could not add GitHub's host keys to $kh"
                 return 0
             fi
@@ -908,7 +934,7 @@ seed_github_host_keys() {
         done
     done
     if (( added > 0 )); then
-        _log "added $added of GitHub's published host keys to $kh"
+        _log "added $added lines of GitHub's published host keys to $kh"
     fi
 }
 
@@ -925,13 +951,13 @@ _prepare_key() {
     seed_github_host_keys
     bash "$setup" --repo "$repo_dir" --key-only || return 2
     [[ "$had_key" == 1 ]] || return 1
-    info "checking the deploy key that is here already…"
+    info "checking the deploy key that is here already (this can take half a minute)…"
     if out="$(bash "$setup" --repo "$repo_dir" --verify-first 2>&1)"; then
         ok "the deploy key that was here works"
         _log "deploy key verified (it was here before this run)"
         return 0
     fi
-    info "it does not work yet, so it is added next."
+    info "it does not work yet; asking for it to be added."
     _log "the deploy key here before this run does not work yet: $(printf '%s\n' "$out" | grep -m1 -E 'refused|did not answer|failed' || true)"
     return 1
 }
@@ -966,16 +992,19 @@ _check_key_read_only() {
             return 0 ;;
         false) ;;
         *)
-            _log "could not confirm that the deploy key is read-only: GitHub's list of deploy keys did not show it"
+            _log "could not confirm that the deploy key is read-only: GitHub's list of deploy keys did not answer, or did not show it"
             return 0 ;;
     esac
     warn "GitHub lists the deploy key this run added as able to write to $APP_SLUG. A computer's"
     warn "key must be read-only, so this run removes it."
+    # Either way the sign-in's token no longer holds a key to keep: revoking it
+    # deletes a key it could not remove, as that key should go.
+    KEY_ADDED_BY_SESSION=0
     if [[ "$id" =~ ^[0-9]+$ ]] && gh api -X DELETE "repos/$APP_SLUG/keys/$id" </dev/null >/dev/null 2>&1; then
-        KEY_ADDED_BY_SESSION=0
         _log "removed deploy key $id, which could write"
     else
-        warn "could not remove it: an admin deletes it under https://github.com/$APP_SLUG/settings/keys"
+        warn "could not remove it: delete it under https://github.com/$APP_SLUG/settings/keys"
+        warn "(revoking this run's GitHub sign-in also deletes it)."
         _log "could not remove deploy key ${id:-(no id)}, which can write"
     fi
     return 1
@@ -1019,8 +1048,10 @@ provision_deploy_key() {
             return 0
         fi
         if [[ "$prep" == 2 ]]; then
-            warn "could not make the deploy key: the deploy-key script above says why. Once that is"
-            warn "fixed, run:"
+            warn "could not set up the deploy key (its key or its SSH host block): the deploy-key script"
+            warn "above says why. Once that is fixed, run the command below; if it then says GitHub refused"
+            warn "the key, ask the key registrar by hand (\"Asking the key registrar by hand\" in the README"
+            warn "of $KEY_REGISTRAR_REPO) or an admin:"
             warn "    $rerun"
             return 0
         fi
@@ -1145,16 +1176,17 @@ provision_deploy_key() {
 # _fetches_through_key: the release this computer runs fetches through the
 # deploy-key alias, so a GitHub session cannot help its updates, even while the
 # key does not work: ~/rso/current when it is a checkout, else the checkout this
-# run made, which _ensure_ssh_origin points at the alias on exit once a key exists
-# (with the newer key steps, only once the key worked: --verify-first leaves the
-# checkout on HTTPS otherwise).
+# run made. A terminal role's checkout counts once a key exists, since
+# _ensure_ssh_origin points it at the alias on exit (the wizard may re-clone it);
+# a standalone one by its origin, which only the key script switches (the older
+# single call before its check, --verify-first only once the key works).
 _fetches_through_key() {
     if [[ -d "$CUR/.git" ]]; then
         [[ "$(_origin_url "$CUR")" == "git@$DEPLOY_ALIAS:"* ]]
         return
     fi
     [[ -n "$APP_DIR" && -d "$APP_DIR/.git" && -f "$DEPLOY_KEY" ]] || return 1
-    [[ "$KEY_VF" != 1 ]] || [[ "$(_origin_url "$APP_DIR")" == "git@$DEPLOY_ALIAS:"* ]]
+    [[ "$ROLE" != standalone ]] || [[ "$(_origin_url "$APP_DIR")" == "git@$DEPLOY_ALIAS:"* ]]
 }
 
 # _release_not_on_key: ~/rso/current is a release checkout whose origin is not
@@ -1301,8 +1333,9 @@ finish_auth() {
             fi
             _key_tied_warning
         else
-            # Left here: no release in ~/rso/current, and a checkout with no deploy
-            # key, which fetches over HTTPS (_fetches_through_key, _nothing_fetches).
+            # Left here: no release in ~/rso/current, and a checkout that fetches
+            # over HTTPS: it has no deploy key, or, with the newer key steps, a key
+            # that did not work (_fetches_through_key, _nothing_fetches).
             warn "a reused GitHub session is still signed in on this box: the checkout in $APP_DIR"
             warn "fetches over HTTPS with it."
             _logout_advice "When you no longer need it, sign it out with:"
@@ -3107,14 +3140,40 @@ _ensure_ssh_origin() {
     # Only the checkout this run made: an installed Pi's folders are not touched.
     local repo="$APP_DIR"
     [[ -f "$DEPLOY_KEY" && -d "$repo/.git" ]] || return 0
-    # The newer key steps switch the checkout to the key only once it works
-    # (--verify-first), and the standalone installer never re-clones it: a key
-    # that did not work leaves the checkout on HTTPS, where it still fetches.
-    [[ "$KEY_VF" != 1 || "$SSH_VERIFIED" == 1 ]] || return 0
+    # A standalone checkout is never re-cloned, and only the key script switches
+    # it: the older single call before its check, --verify-first only once the
+    # key works. So it is restored only after a key that worked in this run: a key
+    # that did not work, or a run that ended before the key steps, leaves it on
+    # HTTPS, where it still fetches.
+    [[ "$ROLE" != standalone || "$SSH_VERIFIED" == 1 ]] || return 0
     local want="git@$DEPLOY_ALIAS:$APP_SLUG.git"
     [[ "$(_origin_url "$repo")" == "$want" ]] && return 0
     info "restoring the deploy-key SSH origin (a re-clone had reset it)"
     git -C "$repo" remote set-url origin "$want" 2>/dev/null || true
+}
+
+# _recheck_key: with the newer key steps, a key that GitHub registered in this
+# run (the registrar's answer, or an admin's add) but that did not work then,
+# because GitHub was still taking it in or SSH did not answer for a while, is
+# checked once more after the installer, through the release it built, which
+# fetches over HTTPS until then. When GitHub accepts it, --verify-first points
+# that release at it, and finish_auth signs the session out.
+_recheck_key() {
+    local setup="$CUR/scripts/setup_terminal_deploy_key.sh" out
+    [[ "$KEY_VF" == 1 && "$SSH_VERIFIED" != 1 && "$CUR_NEW" == 1 && -f "$DEPLOY_KEY" ]] || return 0
+    [[ "$REGISTRAR_REASON" == completed || "$KEY_ADDED_BY_SESSION" == 1 ]] || return 0
+    if ! _release_not_on_key || ! _key_steps "$setup"; then
+        return 0
+    fi
+    info "checking the deploy key once more, through the release in ~/rso/current…"
+    if out="$(bash "$setup" --repo "$CUR" --verify-first 2>&1)"; then
+        SSH_VERIFIED=1
+        ok "the deploy key works now, and the release in ~/rso/current fetches through it"
+        _log "deploy key verified after the installer; ~/rso/current now fetches through it"
+        return 0
+    fi
+    info "it still does not work from here."
+    _log "the deploy key still does not work after the installer: $(printf '%s\n' "$out" | grep -m1 -E 'refused|did not answer|failed' || true)"
 }
 
 new_install() {
@@ -3149,6 +3208,7 @@ new_install() {
     run_installer "$@" || rc=$?
     cur_after="$(_release_dir)"
     if [[ -n "$cur_after" && "$cur_after" != "$cur_before" ]]; then CUR_NEW=1; fi
+    _recheck_key
     finish_auth
     run_end "$rc"
 }

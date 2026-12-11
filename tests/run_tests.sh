@@ -536,6 +536,14 @@ EOF
 
 cat > "$TEMPLATES/gitwrap" <<'EOF'
 #!/usr/bin/env bash
+# STUB_FETCH_FAILS=1: a fetch fails, as when the network drops during a checkout's sync.
+if [ "${STUB_FETCH_FAILS:-0}" = 1 ]; then
+    case " $* " in
+        *" fetch "*)
+            echo "fatal: unable to access 'https://github.com/JConeLab/RenAndStimPi.git/': Could not resolve host: github.com" >&2
+            exit 128 ;;
+    esac
+fi
 # STUB_SET_URL_FAILS=1: switching ~/rso/current's origin fails, as for a release
 # folder this account cannot write to.
 if [ "${STUB_SET_URL_FAILS:-0}" = 1 ]; then
@@ -689,7 +697,11 @@ EOF
 # --verify-first checks the key first, and switches origin only once the key
 # answers; --key-only makes the key and changes nothing else. Each call logs its
 # mode, and how many lines ~/.ssh/known_hosts had then. STUB_KEY_ONLY_FAILS=1: the
-# key cannot be made (--key-only fails before it writes anything).
+# key cannot be made (--key-only fails before it writes anything). A failed
+# --verify-first ends, as the real script does, with its own "then run again"
+# line; STUB_KEY_HOSTKEY_FAILS=1 fails it on GitHub's host key, and
+# STUB_KEY_VF_FAILS_FIRST=<n> fails its first n calls, as while GitHub takes a new
+# key in.
 cat > "$TEMPLATES/deploykey_vf" <<'EOF'
 #!/usr/bin/env bash
 REPO="$HOME/projects/RenAndStimPi"; MODE=""
@@ -714,9 +726,17 @@ answers() {
     GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "git@github-rso:JConeLab/RenAndStimPi.git" HEAD >/dev/null 2>&1
 }
 if [ "$MODE" = " --verify-first" ]; then
-    answers || { echo "[deploy-key] origin left as it was"; exit 1; }
-    if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
-    exit 0
+    vf=$(( $(cat "$STUB_DIR/vf_calls" 2>/dev/null || echo 0) + 1 ))
+    echo "$vf" > "$STUB_DIR/vf_calls"
+    if [ "${STUB_KEY_HOSTKEY_FAILS:-0}" = 1 ]; then
+        echo "[deploy-key] the check failed: Host key verification failed."
+    elif [ "$vf" -gt "${STUB_KEY_VF_FAILS_FIRST:-0}" ] && answers; then
+        if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
+        exit 0
+    fi
+    echo "[deploy-key] origin left as it was"
+    echo "[deploy-key] then run again: bash $0 --repo $REPO --verify-first"
+    exit 1
 fi
 if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
 answers
@@ -3616,6 +3636,10 @@ github_keys_in() {  # github_keys_in <known_hosts>: each of GitHub's published k
     done
 }
 lines_in() { wc -l < "$1" | tr -d ' '; }
+nth_line_of() { grep -nF -- "$2" "$1" | sed -n "${3}p" | cut -d: -f1; }  # nth_line_of <file> <text> <n>
+github_key_lines() {  # the bootstrap's own copy of GitHub's keys, one "<host> <type> <key>" line each
+    grep -E '^    "(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ' "$SCRIPT" | sed -e "s/^ *\"/$1 /" -e 's/"$//'
+}
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
@@ -3636,13 +3660,39 @@ done_sb
 fresh_sandbox
 add_release v0.5.1 no
 mkdir -p "$CUR_SB/home/.ssh"
-grep -E '^    "(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ' "$SCRIPT" | sed -e 's/^ *"/github.com /' -e 's/"$//' \
-    > "$CUR_SB/home/.ssh/known_hosts"
+github_key_lines github.com > "$CUR_SB/home/.ssh/known_hosts"
 ssh-keygen -H -f "$CUR_SB/home/.ssh/known_hosts" >/dev/null 2>&1
 rm -f "$CUR_SB/home/.ssh/known_hosts.old"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
 check "a known_hosts holding GitHub's keys for github.com, hashed: only the three for port 443 are added" \
     eval 'rc_is 0 && test "$(lines_in "$CUR_SB/home/.ssh/known_hosts")" = 6 && test "$(grep -c "^|1|" "$CUR_SB/home/.ssh/known_hosts")" = 3 && github_keys_in "$CUR_SB/home/.ssh/known_hosts"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+mkdir -p "$CUR_SB/home/.ssh"
+{ github_key_lines github.com; github_key_lines "[ssh.github.com]:443"; } > "$CUR_SB/home/.ssh/known_hosts"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a known_hosts that already holds all six lines, written plainly: nothing is added" \
+    eval 'rc_is 0 && test "$(lines_in "$CUR_SB/home/.ssh/known_hosts")" = 6 && github_keys_in "$CUR_SB/home/.ssh/known_hosts"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+mkdir -p "$CUR_SB/home/.ssh"
+ssh-keygen -q -t ed25519 -N "" -C "" -f "$CUR_SB/other_host_key" >/dev/null 2>&1
+printf 'example.org %s' "$(cut -d' ' -f1,2 "$CUR_SB/other_host_key.pub")" > "$CUR_SB/home/.ssh/known_hosts"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a known_hosts whose last line has no final newline: that line is kept whole, and GitHub's six lines follow it" \
+    eval 'rc_is 0 && ssh-keygen -l -F example.org -f "$CUR_SB/home/.ssh/known_hosts" 2>/dev/null | grep -q ED25519 && test "$(lines_in "$CUR_SB/home/.ssh/known_hosts")" = 7 && github_keys_in "$CUR_SB/home/.ssh/known_hosts"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+mkdir -p "$CUR_SB/home/.ssh"
+echo "example.org ssh-ed25519 AAAA" > "$CUR_SB/home/.ssh/known_hosts"
+cp "$CUR_SB/home/.ssh/known_hosts" "$CUR_SB/known_hosts_before"
+chmod 444 "$CUR_SB/home/.ssh/known_hosts"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a known_hosts that cannot be written: left as it is, and the key steps go on" \
+    eval 'rc_is 0 && cmp -s "$CUR_SB/known_hosts_before" "$CUR_SB/home/.ssh/known_hosts" && event "--key-only" && out_has "the key registrar added the deploy key, and it works"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3661,8 +3711,8 @@ mkdir -p "$CUR_SB/home/.ssh"
 : > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
-check "a key that was here but does not work: checked, then the request, then checked again" \
-    eval 'rc_is 0 && out_has "it does not work yet, so it is added next." && event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 3 && out_has "the key registrar added the deploy key, and it works"'
+check "a key that was here but does not work: checked quietly, then the request, then checked again" \
+    eval 'rc_is 0 && out_has "it does not work yet; asking for it to be added." && event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 3 && out_has "the key registrar added the deploy key, and it works" && out_hasnt "[deploy-key] origin left as it was"'
 done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
@@ -3682,6 +3732,8 @@ check "a key that does not work: the checkout and the release stay on HTTPS, and
     eval 'rc_is 0 && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && test -f "$CUR_SB/gh_session" && out_has "keeping your GitHub session"'
 check "... with the public key printed for an admin, and the command to try again, with --verify-first" \
     eval 'out_has "public key, for an admin of JConeLab/RenAndStimPi to add as a read-only deploy key:" && out_has "ssh-ed25519 AAAA stand-in" && out_has "--verify-first  # once the install has finished"'
+check "... an unknown answer to the admin question tries the add, the script's own run-again line is not shown, and a key nobody registered is not checked again" \
+    eval 'event "gh repo deploy-key add" && out_hasnt "[deploy-key] then run again:" && out_has "[deploy-key] origin left as it was" && no_event "deploy-key setup --repo $CUR_SB/home/rso/current"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3693,7 +3745,15 @@ fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_ONLY_FAILS=1 -- --standalone
 check "a key the script cannot make: the run says so with the command to run once that is fixed, asks nobody to add a key, and goes on" \
-    eval 'rc_is 0 && out_has "could not make the deploy key: the deploy-key script above says why. Once that is" && out_has "--verify-first  # once the install has finished" && no_event "gh issue create" && no_event "gh repo deploy-key add" && out_hasnt "could not register the deploy key automatically" && event "installer ran"'
+    eval 'rc_is 0 && out_has "could not set up the deploy key (its key or its SSH host block): the deploy-key script" && out_has "the key, ask the key registrar by hand" && out_has "--verify-first  # once the install has finished" && no_event "gh issue create" && no_event "gh repo deploy-key add" && out_hasnt "could not register the deploy key automatically" && event "installer ran"'
+done_sb
+unfinished_sandbox
+mkdir -p "$CUR_SB/home/.ssh"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
+run_bootstrap STUB_FETCH_FAILS=1 -- --standalone
+check "a standalone run that ends before the key steps, with an earlier run's key that never worked: the checkout stays on HTTPS" \
+    eval 'rc_is 1 && out_has "could not fetch from the app repository." && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && out_hasnt "restoring the deploy-key SSH origin"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3705,21 +3765,56 @@ fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true "STUB_GH_KEY_LIST=17 true" -- --standalone
 ck="$CUR_SB/home/projects/RenAndStimPi"
-check "an admin, when the registrar gives no key: asked first, the add, this key's read-only check, then --verify-first last" \
-    eval 'rc_is 0 && before "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" "gh repo deploy-key add" && before "gh repo deploy-key add" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" && event "select(.key == \"ssh-ed25519 AAAA\")" && test "$(grep "^deploy-key setup" "$CUR_SB/events.log" | tail -n 1)" = "deploy-key setup --repo $ck --verify-first" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in" && no_event "gh api -X DELETE"'
+check "an admin, when the registrar gives no key: asked first, the add, this key's read-only check, then a second --verify-first after it" \
+    eval 'rc_is 0 && before "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" "gh repo deploy-key add" && before "gh repo deploy-key add" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" && event "select(.key == \"ssh-ed25519 AAAA\")" && test "$(grep -c -- "--verify-first$" "$CUR_SB/events.log")" = 2 && test "$(nth_line_of "$CUR_SB/events.log" "--verify-first" 2)" -gt "$(nth_line_of "$CUR_SB/events.log" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" 1)" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in" && no_event "gh api -X DELETE"'
+check "... and that check switched the checkout to the key" \
+    eval 'test "$(sgit -C "$ck" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true -- --standalone
+check "an admin's key that GitHub's list does not show: logged, kept, and checked" \
+    eval 'rc_is 0 && no_event "gh api -X DELETE" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git" && grep -q "could not confirm that the deploy key is read-only" "$(the_log)"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true "STUB_GH_KEY_LIST=17 false" -- --standalone
 check "a key GitHub lists as able to write: removed again and not checked, and the run says so" \
     eval 'rc_is 0 && event "gh api -X DELETE repos/JConeLab/RenAndStimPi/keys/17" && test "$(grep -c "^deploy-key setup .*--verify-first$" "$CUR_SB/events.log")" = 1 && out_has "key must be read-only, so this run removes it." && out_has "could not register the deploy key automatically."'
+check "... and the sign-in kept for the release is no longer said to hold a key" \
+    eval 'out_has "keeping your GitHub session" && out_hasnt "That sign-in added this computer'"'"'s deploy key"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true "STUB_GH_KEY_LIST=17 false" STUB_GH_KEY_DELETE_RC=1 -- --standalone
+check "a write key whose removal fails: the run says where to delete it, and that revoking the sign-in deletes it" \
+    eval 'rc_is 0 && out_has "could not remove it: delete it under https://github.com/JConeLab/RenAndStimPi/settings/keys" && out_has "(revoking this run'"'"'s GitHub sign-in also deletes it)." && out_hasnt "That sign-in added this computer'"'"'s deploy key"'
 done_sb
 installed_sandbox v0.5.0 yes
 add_release v0.5.1 yes
 rm "$CUR_SB/alias.git"
+mkdir -p "$CUR_SB/home/.ssh"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap RSO_GIT_REF=v0.5.1 RSO_KEY_REGISTRAR=0 STUB_GH_ADMIN=false -- --standalone --reinstall keep
 check "a reinstall to v0.5.1 whose key fails: the newer steps run on the temporary copy, and an account that may not add keys tries no add" \
     eval 'call_has "release=v0.5.1" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --key-only$" "$CUR_SB/events.log" && no_event "gh repo deploy-key add" && out_has "Your GitHub account cannot add deploy keys"'
+check "... the Pi's own key is checked quietly on the temporary copy first, and the copy's run-again line is never shown" \
+    eval 'grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log" && out_has "it does not work yet; asking for it to be added." && out_hasnt "then run again:" && out_hasnt "[deploy-key] origin left as it was"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VF_FAILS_FIRST=1 -- --standalone
+check "a key the registrar registered that GitHub takes in only later: checked again after the installer, through the release, which then fetches through it" \
+    eval 'rc_is 0 && out_has "registered this computer'"'"'s key" && before "installer ran" "deploy-key setup --repo $CUR_SB/home/rso/current --verify-first" && out_has "the deploy key works now, and the release in ~/rso/current fetches through it" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+check "... and the sign-in leaves, since nothing fetches with it now" \
+    eval 'event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && out_hasnt "keeping your GitHub session"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_HOSTKEY_FAILS=1 -- --standalone
+check "a check that fails on GitHub's host key: the run points to the README's entry" \
+    eval 'rc_is 0 && out_has "GitHub'"'"'s SSH host key did not match the keys this bootstrap carries: see \"Host key" && out_has "Host key verification failed"'
 done_sb
 
 echo
