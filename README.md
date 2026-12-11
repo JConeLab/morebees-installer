@@ -160,16 +160,25 @@ when the Pi's own deploy key cannot fetch the release it needs.
   first says which release a full run with the same `RSO_GIT_REF` hands the Pi to
   instead: `RSO_GIT_REF`'s, else the one the journal names, else the release a
   full run picks.
-- **`--inventory`** shows what a reinstall would do and changes nothing. It goes on
-  its own (or with `--verbose`), as the installer requires; with any other option
-  the run stops with exit 3. The installer that answers is the one a full run
-  would use, run as you, never as root, and with no NVMe check: the installed
-  release's, when a full run would reinstall that release and its installer has
-  `--inventory` (the first is planned for v0.5.2); otherwise the target release's
-  (`RSO_GIT_REF`, the release an unfinished reinstall names, or the newest that can
-  reinstall), from the temporary copy a full run would make, which may need a
-  sign-in to fetch; the run then ends with "Done; nothing was installed." When that
-  installer has no `--inventory` either, the run stops with nothing changed.
+- **`--inventory`** shows what a reinstall would do and changes nothing: it
+  installs no package, and leaves GitHub as it found it (a sign-in it needed is
+  signed out at the end, one that was already there stays, and gh's git settings
+  go back as they were). It goes on its own (or with `--verbose`), as the
+  installer requires, and `--help` wins over it; with any other option, or with
+  `--add-nvme-power-settings` (it skips the NVMe check), the run stops with exit 3.
+  The installer that answers is the one a full run would use, run as you, never
+  as root: the installed release's, when a full run would reinstall that release
+  (`~/rso/current` at a tag, no other `RSO_GIT_REF`, no unfinished reinstall of
+  another release) and its installer has `--inventory` (the first is planned for
+  v0.5.2); otherwise the target release's, chosen as for a full run (below), from
+  the temporary copy a full run would make. That copy may need the deploy key or
+  a sign-in to fetch; where a sign-in needs the GitHub CLI and it is not
+  installed, the run stops instead. An `RSO_GIT_REF` older than the installed
+  release is not refused there: its inventory says what a full run would need. On
+  a Pi with an unfinished reinstall, that route stops while an installer runs.
+  When the answer ends with 0, the run ends with "Done; nothing was installed.";
+  when that installer has no `--inventory` either, the run stops with nothing
+  changed.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -200,8 +209,9 @@ when the Pi's own deploy key cannot fetch the release it needs.
   [NVMe power check](#a-raspberry-pi-5-that-starts-from-an-nvme-drive) runs
   before an `--only` run or a reinstall hands off.
 - On a Pi with no finished install (a new Pi, or one whose install stopped part
-  way), `--reinstall delete`, `--confirm-delete` and `--inventory` have nothing to
-  act on: the bootstrap refuses them with exit 3 before it signs in, clones or
+  way), `--reinstall delete` (and a `--reinstall` with no value, or a value other
+  than keep or delete), `--confirm-delete` and `--inventory` have nothing to act
+  on: the bootstrap refuses them with exit 3 before it signs in, clones or
   sets up a deploy key, names each one given, and says to run the one-line command
   without them. `--reinstall keep` is passed on there: an installer that can
   reinstall (the first is planned for v0.5.2) ignores it, and an older one stops
@@ -394,7 +404,7 @@ stops before the installer runs, and says what it means:
 
 | Status | Meaning |
 |---|---|
-| 0 | MoreBees is installed. |
+| 0 | MoreBees is installed; or, for `--help`, `--dry-run` and `--inventory`, the answer was printed and nothing was installed. |
 | 2 | Installed with problems; the installer's log names them. |
 | 3 | Stopped before installing; nothing was changed. The message above says why. |
 | 4 | The reinstall did not finish, and the previous installation was put back. |

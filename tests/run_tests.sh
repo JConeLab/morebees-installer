@@ -1499,8 +1499,8 @@ check "an ordinary run removes the copy without sudo" \
 done_sb
 
 echo "25. a successful hand-off forwards the reinstall options unchanged"
-# (--inventory is not among them: on an installed Pi it goes to the installed
-# release's installer, as --help does; section 142.)
+# (--inventory is not among them: on an installed Pi it goes on its own to the
+# installer a full run would use, the installed or the target release's; section 142.)
 installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
 run_bootstrap -- --standalone --reinstall delete --confirm-delete=rig-01 \
@@ -4298,7 +4298,7 @@ done_sb
 fresh_sandbox
 run_bootstrap -- --terminal --inventory --confirm-delete=x
 check "the Terminal PC role: the standalone installer's options refused before the sign-in" \
-    eval 'rc_is 3 && out_has "The lab setup wizard does not take the standalone Pi installer'"'"'s --inventory and --confirm-delete." && no_event "gh auth login" && no_event "installer ran"'
+    eval 'rc_is 3 && out_has "The lab setup wizard does not take the standalone Pi installer'"'"'s --inventory and --confirm-delete." && no_event "gh auth login" && no_event "wizard ran"'
 done_sb
 fresh_sandbox
 run_bootstrap -- --terminal --reinstall keep
@@ -4310,7 +4310,7 @@ run_bootstrap -- --standalone --reinstall keep --non-interactive
 check "a new Pi, --reinstall keep: not refused; the installer gets it" \
     eval 'rc_is 0 && event "installer ran" && call_has "arg=--reinstall" && call_has "arg=keep"'
 check "... and just before the hand-off the bootstrap says what it changed itself" \
-    eval 'out_before "before this hand-off, the bootstrap itself: signed in to GitHub" "handing off to the MoreBees standalone-Pi installer" && out_has "cloned or updated ~/projects/RenAndStimPi" && out_has "What the installer reports from here covers only what the installer does."'
+    eval 'out_before "before this hand-off, the bootstrap itself: signed in to GitHub and out again; cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." "handing off to the MoreBees standalone-Pi installer" && out_has "What the installer reports from here covers only what the installer does."'
 done_sb
 unfinished_sandbox
 run_bootstrap -- --standalone --reinstall delete
@@ -4334,17 +4334,137 @@ run_bootstrap GH_TOKEN=test-token STUB_GH_REVOKES=1 -- --standalone
 check "... and with a sign-in stored beside the token, which the run signs out: the note names it" \
     eval 'rc_is 0 && test ! -e "$CUR_SB/gh_session" && out_has "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer; cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)."'
 done_sb
+installed_sandbox v0.5.2 full
+add_release v0.5.3 full
+write_journal v0.5.3
+run_bootstrap -- --standalone --inventory
+check "--inventory on a Pi whose installed release has it, with a journal naming another: the journal's release answers, from the copy" \
+    eval 'rc_is 0 && call_has "release=v0.5.3" && grep -q "^installer=$CUR_SB/home/\.cache/morebees/build\.[^/]*/installers/standalone/install_standalone.sh$" "$CUR_SB/installer_call.txt"'
+done_sb
+installed_sandbox v0.5.0 yes
+run_bootstrap -- --standalone --inventory
+check "--inventory, the installed release can reinstall but lacks --inventory: its copy is asked, and the run stops with nothing run" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "The MoreBees v0.5.0 installer has no --inventory to ask (the first release with it is planned for v0.5.2). Nothing was changed." && no_build_left'
+done_sb
+installed_sandbox v0.5.2 full
+add_release v0.5.3 full
+sgit -C "$CUR_SB/home/rso/releases/v0.5.2" commit -q --allow-empty -m untagged
+run_bootstrap -- --standalone --inventory
+check "--inventory with ~/rso/current at no tag: the release a full run picks answers (the newest), not ~/rso/current's" \
+    eval 'rc_is 0 && call_has "release=v0.5.3" && call_has "RSO_GIT_REF=v0.5.3" && out_hasnt "asking the installed release'"'"'s installer"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+write_journal v0.5.2
+echo "999 sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh --reinstall keep" > "$CUR_SB/ps.txt"
+run_bootstrap -- --standalone --inventory
+check "--inventory from the target release while a reinstall's installer runs: exit 3, no copy, no sign-in" \
+    eval 'rc_is 3 && out_has "A MoreBees installer is running on this Pi" && no_event "installer ran" && no_event "gh auth" && test ! -e "$CUR_SB/home/.cache/morebees"'
+done_sb
+installed_sandbox v0.5.3 full
+add_release v0.5.2 full
+run_bootstrap RSO_GIT_REF=v0.5.2 -- --standalone --inventory
+check "--inventory with RSO_GIT_REF older than the installed release: not refused; that release's inventory answers" \
+    eval 'rc_is 0 && call_has "release=v0.5.2" && call_has "RSO_GIT_REF=v0.5.2" && out_hasnt "is older than the installed" && out_has "Done; nothing was installed."'
+done_sb
+installed_sandbox v0.5.2 full
+run_bootstrap -- --standalone --inventory --help
+check "--inventory with --help: the installed release's installer gets both, as the installer itself lets --help win" \
+    eval 'rc_is 0 && call_has "arg=--inventory" && call_has "arg=--help" && grep -q "^installer=$CUR_SB/home/rso/current/" "$CUR_SB/installer_call.txt" && out_hasnt "--inventory only reads"'
+done_sb
+installed_sandbox v0.5.2 full
+run_bootstrap -- --standalone --add-nvme-power-settings --inventory
+check "--inventory with --add-nvme-power-settings: refused, since --inventory skips the NVMe check" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "--inventory only reads and skips the NVMe check, so --add-nvme-power-settings would do nothing; leave it out. Nothing was changed."'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+mkdir -p "$CUR_SB/home/.ssh"
+: > "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+run_bootstrap -- --standalone --inventory
+check "--inventory, ~/rso/current on HTTPS with no sign-in, and a deploy key that works: fetched through the key, no sign-in" \
+    eval 'rc_is 0 && no_event "gh auth login" && call_has "release=v0.5.2" && out_has "Done; nothing was installed."'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+run_bootstrap -- --standalone --inventory
+check "--inventory that reused a sign-in already here: the sign-in stays, and gh's git helper lines are as they were (none)" \
+    eval 'rc_is 0 && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone && out_has "Done; nothing was installed."'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+sgit config --global --add credential.https://github.com.helper ""
+sgit config --global --add credential.https://github.com.helper "!/usr/bin/gh auth git-credential"
+# shellcheck disable=SC2034  # read by the check below, through eval
+helpers_before="$(sgit config --global --get-all credential.https://github.com.helper)"
+run_bootstrap -- --standalone --inventory
+check "--inventory that had to sign in: that sign-in goes, and gh's git helper lines are put back as they were" \
+    eval 'rc_is 0 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && [ "$(sgit config --global --get-all credential.https://github.com.helper)" = "$helpers_before" ] && ! sgit config --global --get-all credential.https://gist.github.com.helper >/dev/null 2>&1'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.0 no
+rm "$CUR_SB/alias.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+touch "$CUR_SB/gh_session"
+run_bootstrap -- --standalone --inventory
+check "--inventory refused after reusing a sign-in (no release with --inventory): the sign-in stays, and the helper lines are as they were" \
+    eval 'rc_is 3 && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && gh_helpers_gone'
+done_sb
+for flags in "--reinstall" "--reinstall=foo"; do
+    fresh_sandbox
+    run_bootstrap -- --standalone "$flags"
+    check "a new Pi, $flags with no value it takes: exit 3 before the sign-in, as --reinstall delete" \
+        eval 'rc_is 3 && out_has "--reinstall needs a finished MoreBees install, and this Pi has no MoreBees install." && no_event "gh auth login" && no_event "installer ran"'
+    done_sb
+done
+# shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
+if (
+    # signin_fallback on the inventory route: no package is installed (C7).
+    eval "$(sed -n '/^signin_fallback() {/,/^}/p' "$SCRIPT")"
+    warn() { :; }
+    refuse() { printf 'REFUSED: %s\n' "$*"; exit 3; }
+    ensure_prereqs() { echo "ENSURE"; }
+    github_signin() { echo "SIGNIN"; }
+    command() { if [ "$1" = -v ] && [ "$2" = gh ]; then return 1; fi; builtin command "$@"; }
+    APP_SLUG=JConeLab/RenAndStimPi SIGNIN_REACHED=0 INVENTORY_RUN=1
+    out="$(signin_fallback || true)"
+    case "$out" in *"REFUSED: --inventory installs nothing, and signing in to GitHub here needs gh"*) ;; *) echo "    got: $out"; exit 1 ;; esac
+    case "$out" in *ENSURE*|*SIGNIN*) echo "    got: $out"; exit 1 ;; esac
+    INVENTORY_RUN=0
+    out="$(signin_fallback || true)"
+    [ "$out" = "ENSURE${NL}SIGNIN" ] || { echo "    got (full run): $out"; exit 1; }
+); then
+    echo "  ok  - --inventory never installs a package: no gh means a refusal, where a full run installs it"; PASS=$((PASS + 1))
+else
+    echo "  FAIL - --inventory never installs a package: no gh means a refusal, where a full run installs it"; FAIL=$((FAIL + 1))
+fi
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (
     # The note itself, each branch, loaded alone as section 19 loads semver_cmp.
     eval "$(sed -n '/^_bootstrap_changes_note() {/,/^}/p' "$SCRIPT")"
+    unset GH_TOKEN GITHUB_TOKEN   # as run_bootstrap's env -i: the note reads both
     info() { echo "$*"; }
     gh() { :; }
     stored=0 STORED_BESIDE_TOKEN=0
     _stored_signin() { [ "$stored" = 1 ]; }
     HOME=/home/pi
     ok=1
-    want() { got="$(_bootstrap_changes_note | head -n 1)"; [ "$got" = "$1" ] || { echo "    got: $got"; echo "    want: $1"; ok=0; }; }
+    # Both lines: the second follows a change and only a change.
+    want() {
+        local exp="$1"
+        case "$exp" in
+            *"changed nothing on this Pi.") ;;
+            *) exp="$exp"$'\n'"What the installer reports from here covers only what the installer does." ;;
+        esac
+        got="$(_bootstrap_changes_note)"
+        [ "$got" = "$exp" ] || { echo "    got: $got"; echo "    want: $exp"; ok=0; }
+    }
     PREREQS_INSTALLED="git, curl, the GitHub CLI" DID_LOGIN=1 SIGNED_OUT=1 APP_DIR=/home/pi/projects/RenAndStimPi KEY_STEPS_RAN=1 SSH_VERIFIED=1
     want "before this hand-off, the bootstrap itself: installed git, curl and the GitHub CLI; signed in to GitHub and out again; cloned or updated ~/projects/RenAndStimPi; ran this Pi's deploy-key steps (the key works)."
     PREREQS_INSTALLED="curl" stored=1 SSH_VERIFIED=0

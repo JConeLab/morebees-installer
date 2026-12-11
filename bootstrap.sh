@@ -97,7 +97,8 @@
 # report to paste; 5 when the bootstrap added the NVMe power settings to the
 # boot line and stopped for a restart, or found that restart still to come. An
 # installer's own 5 becomes 1, with the failure report, and so does any other
-# 5 on the way out (_on_exit), so that 5 always means the restart.
+# 5 on the way out (_on_exit), so that 5 always means the restart; an
+# --inventory answer's 5 becomes 1 with a warning instead (_inventory_from_build).
 #
 # Log: ${XDG_STATE_HOME:-~/.local/state}/morebees/bootstrap-<date>-<pid>.log,
 # mode 0600: the bootstrap's own messages only. The installer keeps its own log;
@@ -244,6 +245,9 @@ JOURNAL_T_REFUSED=0  # the same run again would stop the same way (the journal's
 PREREQS_INSTALLED="" # what ensure_prereqs installed with apt-get in this run, in words
 KEY_STEPS_RAN=0      # provision_deploy_key ran the release's deploy-key script in this run
 INVENTORY_RUN=0      # --inventory through the target release's installer (inventory_run)
+GH_HELPERS_SAVED=0   # _save_gh_git_helpers recorded gh's git helper lines, before github_signin's setup-git
+GH_HELPER_GITHUB=""  # ... github.com's: its values, one a line, then git config's status on the last line
+GH_HELPER_GIST=""    # ... gist.github.com's, the same way
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 
@@ -448,6 +452,7 @@ github_signin() {
         _log "signed in to GitHub with a device code"
     fi
     # Let plain git use gh's credentials (the clone runs over https).
+    [[ "$GH_HELPERS_SAVED" == 1 ]] || _save_gh_git_helpers
     gh auth setup-git --hostname github.com </dev/null \
         || die "could not let git use the GitHub sign-in (gh auth setup-git failed)."
     # Fail early if the account (or the token from GH_TOKEN) cannot see the app repo.
@@ -459,6 +464,36 @@ github_signin() {
     fi
     ACCESS_OK=1
     ok "GitHub access to $APP_SLUG confirmed"
+}
+
+# _save_gh_git_helpers: record gh's git helper lines (github.com's and
+# gist.github.com's) as they are, before gh auth setup-git writes them, so that a
+# run that must leave them as it found them (--inventory) can put them back.
+_save_gh_git_helpers() {
+    GH_HELPER_GITHUB="$(git config --global --get-all "credential.https://github.com.helper" 2>/dev/null; printf '%s' "$?")"
+    GH_HELPER_GIST="$(git config --global --get-all "credential.https://gist.github.com.helper" 2>/dev/null; printf '%s' "$?")"
+    GH_HELPERS_SAVED=1
+}
+
+# _restore_gh_git_helper <key> <recorded>: the key's values back as recorded:
+# none when git config found none (any status but 0), else each value in order,
+# an empty one included (gh writes one to cut the chain of helpers).
+_restore_gh_git_helper() {
+    local key="$1" rec="$2" rc vals v
+    rc="${rec##*$'\n'}"
+    vals="${rec%"$rc"}"
+    git config --global --unset-all "$key" >/dev/null 2>&1 || true
+    [[ "$rc" == 0 ]] || return 0
+    while IFS= read -r v; do
+        git config --global --add "$key" "$v" >/dev/null 2>&1 || true
+    done <<< "${vals%$'\n'}"
+}
+
+_restore_gh_git_helpers() {
+    [[ "$GH_HELPERS_SAVED" == 1 ]] || return 0
+    _restore_gh_git_helper "credential.https://github.com.helper" "$GH_HELPER_GITHUB"
+    _restore_gh_git_helper "credential.https://gist.github.com.helper" "$GH_HELPER_GIST"
+    _log "gh's git helper lines put back as github_signin found them"
 }
 
 _remove_gh_git_helpers() {
@@ -2948,6 +2983,15 @@ signin_fallback() {
     # Pi. The deploy key is then provisioned again, before the hand-off.
     [[ "$SIGNIN_REACHED" == 1 ]] && return 0
     warn "this Pi's deploy key could not reach $APP_SLUG; signing in to GitHub instead."
+    if [[ "$INVENTORY_RUN" == 1 ]]; then
+        # --inventory installs nothing: ensure_prereqs would install with apt.
+        local cmd
+        for cmd in git curl gh; do
+            command -v "$cmd" >/dev/null 2>&1 || refuse \
+                "--inventory installs nothing, and signing in to GitHub here needs $cmd, which is not installed." \
+                "Install it, or run the one-line command without --inventory. Nothing was changed."
+        done
+    fi
     ensure_prereqs
     github_signin
 }
@@ -3026,21 +3070,30 @@ _installer_can_reinstall() {
     _installer_lists "$1" --reinstall
 }
 
-# _reinstall_flags <args...>: the reinstall's options among the arguments, in
-# words, one per line: --reinstall delete (either form), --confirm-delete
-# (either form) and --inventory. --reinstall keep is not one of them.
+# _reinstall_flags <args...>: the reinstall's options a Pi with no finished
+# install refuses (B9), one a line: --inventory, --confirm-delete in either form,
+# and --reinstall with any value but keep: delete ("--reinstall delete"), another
+# value, or none at all ("--reinstall"). --reinstall keep goes on to the installer.
 _reinstall_flags() {
-    local a prev=""
-    for a in "$@"; do
+    local i a next
+    local -a args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        a="${args[i]}"
         case "$a" in
             --inventory) echo "--inventory" ;;
             --confirm-delete | --confirm-delete=*) echo "--confirm-delete" ;;
+            --reinstall=keep) ;;
             --reinstall=delete) echo "--reinstall delete" ;;
-            delete)
-                if [[ "$prev" == --reinstall ]]; then echo "--reinstall delete"; fi
+            --reinstall=*) echo "--reinstall" ;;
+            --reinstall)
+                next="${args[i+1]:-}"
+                case "$next" in
+                    keep) ;;
+                    delete) echo "--reinstall delete" ;;
+                    *) echo "--reinstall" ;;
+                esac
                 ;;
         esac
-        prev="$a"
     done
 }
 
@@ -3100,26 +3153,42 @@ refuse_reinstall_flags_terminal() {
 }
 
 # inventory_run <args...>: --inventory on an installed Pi (B1). It only reads,
-# so it goes on its own (or with --verbose), as the installer itself requires,
-# and never meets the NVMe check or sudo. When a full run would reinstall the
-# installed release (no other RSO_GIT_REF, no unfinished reinstall of another
-# release) and its installer has --inventory, that installer answers, as for
-# --help. Otherwise the target release's installer does, from the temporary
-# copy a full run would use, run as the operator (_inventory_from_build); the
-# run ends with "Done; nothing was installed."
+# so it goes on its own (or with --verbose), as the installer itself requires
+# (--help wins, as there); it never meets the NVMe check, never installs a
+# package (signin_fallback refuses instead) and leaves GitHub as it found it
+# (_inventory_leave_github). When a full run would reinstall the installed
+# release (~/rso/current at a tag, no other RSO_GIT_REF, no unfinished reinstall
+# of another release) and its installer has --inventory, that installer answers,
+# as for --help. Otherwise the target release's installer does, from the
+# temporary copy a full run would use, run as the operator, once no installer
+# runs a reinstall that has not finished (_inventory_from_build); its answer
+# ending with 0 ends the run with "Done; nothing was installed."
 inventory_run() {
     BOOTSTRAP_STEP="inventory"
     local a
+    # --help wins, as in the installer itself: the installed release's prints it.
+    if _args_have --help "$@" || _args_have -h "$@"; then
+        installed_info_run "$@"
+    fi
     for a in "$@"; do
         case "$a" in
             --inventory | --verbose) ;;
             *) refuse "--inventory only reads, so it goes on its own (or with --verbose), not with $a. Nothing was changed." ;;
         esac
     done
-    if { [[ -z "${RSO_GIT_REF:-}" ]] || [[ "${RSO_GIT_REF:-}" == "$O" ]]; } \
+    [[ "$NVME_FORCE" != 1 ]] || refuse \
+        "--inventory only reads and skips the NVMe check, so --add-nvme-power-settings would do nothing; leave it out. Nothing was changed."
+    # The installed release answers when a full run would reinstall it, which
+    # needs a tag at ~/rso/current, as resolve_reinstall_target does.
+    if [[ -n "$O" ]] && { [[ -z "${RSO_GIT_REF:-}" ]] || [[ "${RSO_GIT_REF:-}" == "$O" ]]; } \
             && { [[ "$JOURNAL" != 1 ]] || [[ -z "$JOURNAL_T" ]] || [[ "$JOURNAL_T" == "$O" ]]; } \
             && _installer_can_reinstall "$CUR" && _installer_lists "$CUR" --inventory; then
         installed_info_run "$@"
+    fi
+    # The target route copies ~/rso/current and may sign in: not while an
+    # installer runs a reinstall that has not finished, as a full run (B3).
+    if [[ "$JOURNAL" == 1 ]]; then
+        installer_busy_check
     fi
     INVENTORY_RUN=1
     installed_full_run "$@"
@@ -3138,7 +3207,7 @@ _inventory_from_build() {
     INSTALLER_LOG="$STANDALONE_LOG"
     _run_installer_cmd env RSO_GIT_REF="$REF" MB_REINSTALL_SOURCE=bootstrap \
         bash "$BUILD/$STANDALONE_ENTRY" "$@" || rc=$?
-    finish_auth
+    _inventory_leave_github
     echo || true
     if [[ "$rc" == 0 ]]; then
         ok "Done; nothing was installed."
@@ -3147,6 +3216,16 @@ _inventory_from_build() {
     fi
     [[ "$rc" != 5 ]] || rc=1
     exit "$rc"
+}
+
+# _inventory_leave_github: an --inventory run leaves GitHub as it found it: a
+# session this run created goes, as refuse does; one that was here stays; and
+# gh's git helper lines go back to how github_signin found them. Also from
+# _on_exit, for a refusal or a failure on the way.
+_inventory_leave_github() {
+    if [[ "$DID_LOGIN" == 1 && "$SIGNED_OUT" == 0 ]]; then sign_out; fi
+    _restore_gh_git_helpers
+    AUTH_FINISHED=1
 }
 
 # _bootstrap_changes_note: just before a standalone hand-off, what this run
@@ -3249,7 +3328,10 @@ resolve_reinstall_target() {
         if [[ "$from" != RSO_GIT_REF ]]; then
             _log "not compared with the installed release: $t is the unfinished reinstall's own target"
         elif [[ -n "$O" ]] && semver_cmp "$t" "$O"; then
-            if [[ "$SEMVER_CMP" == -1 ]] && ! _args_have --allow-older-release "$@"; then
+            # --inventory only reads: the target's own inventory says that a full
+            # run would need --allow-older-release, which --inventory does not take.
+            if [[ "$SEMVER_CMP" == -1 ]] && ! _args_have --allow-older-release "$@" \
+                    && [[ "$INVENTORY_RUN" != 1 ]]; then
                 refuse "RSO_GIT_REF=$t is older than the installed $O." \
                        "To install it anyway, run again with --allow-older-release. Nothing was changed."
             fi
@@ -3314,6 +3396,13 @@ prepare_build_clone() {
             if [[ "$(_origin_url "$BUILD")" == "git@$DEPLOY_ALIAS:"* ]]; then
                 SSH_VERIFIED=1
             fi
+        elif [[ "$INVENTORY_RUN" == 1 && -f "$DEPLOY_KEY" ]] \
+                && [[ "$(_origin_url "$BUILD")" != "git@$DEPLOY_ALIAS:"* ]] \
+                && _git_net -C "$BUILD" fetch --quiet "git@$DEPLOY_ALIAS:$APP_SLUG.git" \
+                    "refs/tags/$REF:refs/tags/$REF" 2>/dev/null; then
+            # --inventory only reads: the deploy key, when it answers, saves a
+            # sign-in. (A full run signs in here, then sets the key up on the copy.)
+            SSH_VERIFIED=1
         else
             signin_fallback
             GIT_TERMINAL_PROMPT=0 git -C "$BUILD" fetch --quiet "https://github.com/$APP_SLUG.git" \
@@ -3466,6 +3555,10 @@ _on_exit() {
     _remove_build
     _nvme_remove_staged
     [[ -z "$APP_DIR" ]] || _ensure_ssh_origin
+    # --inventory leaves GitHub as it found it, however the run ended.
+    if [[ "$INVENTORY_RUN" == 1 && "$AUTH_FINISHED" == 0 ]]; then
+        _inventory_leave_github
+    fi
     # A token from GH_TOKEN or GITHUB_TOKEN is not stored here, so there is
     # nothing of its own to sign out; a sign-in stored beside it is named. Both
     # checks ask gh's configuration, not GitHub, so a run that ended because
