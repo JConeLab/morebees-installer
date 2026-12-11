@@ -3643,19 +3643,18 @@ github_key_lines() {  # the bootstrap's own copy of GitHub's keys, one "<host> <
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
-ck="$CUR_SB/home/projects/RenAndStimPi"
 check "exit 0, with v0.5.1, and the key the registrar added works" \
     eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.1" && out_has "the key registrar added the deploy key, and it works"'
 check "the key alone first, then the request, then the check, which comes last" \
-    eval 'before "deploy-key setup --repo $ck --key-only" "gh issue create" && before "gh issue create" "deploy-key setup --repo $ck --verify-first" && test "$(grep "^deploy-key setup" "$CUR_SB/events.log" | tail -n 1)" = "deploy-key setup --repo $ck --verify-first"'
+    eval 'before "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi --key-only" "gh issue create" && before "gh issue create" "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi --verify-first" && test "$(grep "^deploy-key setup" "$CUR_SB/events.log" | tail -n 1)" = "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi --verify-first"'
 check "two calls, and no single call: a new key is not checked before its request" \
-    eval 'test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2 && ! grep -qxF "deploy-key setup --repo $ck" "$CUR_SB/events.log"'
+    eval 'test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2 && ! grep -qxF "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi" "$CUR_SB/events.log"'
 check "GitHub's host keys were in known_hosts before the script's first call: six lines" \
     eval 'test "$(grep "^deploy-key known_hosts" "$CUR_SB/events.log" | head -n 1)" = "deploy-key known_hosts 6"'
 check "they are GitHub's published keys, by fingerprint, for github.com and for [ssh.github.com]:443" \
     eval 'github_keys_in "$CUR_SB/home/.ssh/known_hosts" && test "$(lines_in "$CUR_SB/home/.ssh/known_hosts")" = 6'
 check "the checkout fetches through the key, and the sign-in went before the installer" \
-    eval 'test "$(sgit -C "$ck" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git" && before "gh auth logout" "installer ran"'
+    eval 'test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git" && before "gh auth logout" "installer ran"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3701,9 +3700,8 @@ mkdir -p "$CUR_SB/home/.ssh"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
-ck="$CUR_SB/home/projects/RenAndStimPi"
 check "a key that was here and works: checked once, after --key-only, with no request" \
-    eval 'rc_is 0 && out_has "the deploy key that was here works" && no_event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2 && before "deploy-key setup --repo $ck --key-only" "deploy-key setup --repo $ck --verify-first"'
+    eval 'rc_is 0 && out_has "the deploy key that was here works" && no_event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 2 && before "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi --key-only" "deploy-key setup --repo $CUR_SB/home/projects/RenAndStimPi --verify-first"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3764,11 +3762,10 @@ done_sb
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true "STUB_GH_KEY_LIST=17 true" -- --standalone
-ck="$CUR_SB/home/projects/RenAndStimPi"
 check "an admin, when the registrar gives no key: asked first, the add, this key's read-only check, then a second --verify-first after it" \
     eval 'rc_is 0 && before "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" "gh repo deploy-key add" && before "gh repo deploy-key add" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" && event "select(.key == \"ssh-ed25519 AAAA\")" && test "$(grep -c -- "--verify-first$" "$CUR_SB/events.log")" = 2 && test "$(nth_line_of "$CUR_SB/events.log" "--verify-first" 2)" -gt "$(nth_line_of "$CUR_SB/events.log" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" 1)" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in" && no_event "gh api -X DELETE"'
 check "... and that check switched the checkout to the key" \
-    eval 'test "$(sgit -C "$ck" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+    eval 'test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
