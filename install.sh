@@ -54,6 +54,7 @@ main() {
     }
     if ! curl -fsSL -o "$MB_TMP" "$url"; then
         _say "could not download bootstrap.sh at commit ${MB_PIN_COMMIT:0:7}; nothing was run."
+        _say "Check this computer's internet connection, then run the same command again."
         return 1
     fi
     sum="$(_sha256 "$MB_TMP")" || sum=""
