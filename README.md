@@ -152,10 +152,15 @@ when the Pi's own deploy key cannot fetch the release it needs.
   refusal also says that MoreBees stays blocked and how that ends; only the
   refusal of the two opposite NVMe flags, which comes before the Pi is read, does
   not.
-- **`--help` or `--dry-run`** without `--only` runs the installed release's
-  installer with your arguments, as you and not as root: it prints its help or
-  its plan and changes nothing. On a Pi with an unfinished reinstall it first says
-  that a full run hands the Pi to the release the journal names instead.
+- **`--help`, `--dry-run` or `--inventory`** without `--only` runs the installed
+  release's installer with your arguments, as you and not as root, with no sign-in
+  and no NVMe check: it prints its help, its plan, or what it finds on the Pi and
+  what a reinstall would do, and changes nothing. `--inventory` needs an installed
+  release whose installer has it (the first is planned for v0.5.2); with an older
+  one the run stops, with nothing changed, and says to run the one-line command
+  without it instead: the installer then shows what it found and asks before it
+  changes anything. On a Pi with an unfinished reinstall it first says that a full
+  run hands the Pi to the release the journal names instead.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -166,9 +171,12 @@ when the Pi's own deploy key cannot fetch the release it needs.
   to do with the data on the Pi: keep it or delete it. Apart from the NVMe
   question below, which comes first, the bootstrap asks nothing itself and
   passes your options on as given (`--reinstall`,
-  `--confirm-delete=...`, `--non-interactive`, `--inventory`, `--skip-phase`,
+  `--confirm-delete=...`, `--non-interactive`, `--skip-phase`,
   `--verbose`, `--allow-older-release`), except that `--skip-phase=<k>` is
-  passed on as `--skip-phase <k>`. The temporary copy is removed when the
+  passed on as `--skip-phase <k>`. Just before it hands over, it says what it
+  changed on the Pi itself (a sign-in, the deploy key's steps), since the
+  installer's own messages, such as "The installer changed nothing", cover only
+  the installer. The temporary copy is removed when the
   run ends; when the installer, which runs as root, left files there that you
   cannot remove, the bootstrap removes the copy with sudo.
 - Releases whose installer cannot keep or delete data (the first that can is
@@ -182,6 +190,13 @@ when the Pi's own deploy key cannot fetch the release it needs.
 - On a Raspberry Pi 5 that starts from an NVMe drive, the
   [NVMe power check](#a-raspberry-pi-5-that-starts-from-an-nvme-drive) runs
   before an `--only` run or a reinstall hands off.
+- On a Pi with no finished install (a new Pi, or one whose install stopped part
+  way), `--reinstall delete`, `--confirm-delete` and `--inventory` have nothing to
+  act on: the bootstrap refuses them with exit 3 before it signs in, clones or
+  sets up a deploy key, and says to run the one-line command without them.
+  `--reinstall keep` is passed on there, and the installer ignores it. Before it
+  hands over to a new Pi's installer, the bootstrap says what it changed itself
+  (tools it installed, a sign-in, the setup copy, the deploy key's steps).
 
 ## A Raspberry Pi 5 that starts from an NVMe drive
 
@@ -283,8 +298,8 @@ and, for `--only` runs of phases 20, 70, 75 and 90, after the check that
 MoreBees is not in use, which it repeats for any run before it changes the line
 or advises a restart. On a reinstall it runs before the release is chosen, so a
 run that is later refused for its release can still stop first for a restart,
-and its question can come before the reinstall's. `--help` and `--dry-run` skip
-it.
+and its question can come before the reinstall's. `--help`, `--dry-run` and
+`--inventory` skip it.
 
 **To undo** the settings, copy the undo command from the bootstrap's output or
 its log (the line `undo command:`), run it, then restart (`sudo reboot`). It
@@ -337,7 +352,8 @@ the install line with `--skip-taskpi --skip-ml --dev-mode`; the full lab: with
 
 Standalone-Pi flags: `--only <phases>`, `--skip-phase <phase>`, `--dry-run`,
 `--verbose`, `--non-interactive`, and on releases that can reinstall,
-`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory`,
+`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory` (on an
+installed Pi, it goes to the installed release's installer, as `--help` does),
 `--allow-older-release`. For example, to re-run only the DAQ HAT library phase:
 the install line with `--standalone --only 20`. Phases go by number; names (`daqhats`,
 `camera`) work with installers from v0.5.0-rc.1 on.

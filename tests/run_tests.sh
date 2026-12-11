@@ -602,8 +602,11 @@ if [ "${1:-}" = "--help" ]; then
     if [ -n "@HELP@" ]; then cat "@HELP@"; exit 0; fi
     echo "Flags:"
     echo "  --only <k[,k...]>    run only these phases"
-    if [ "@CAN@" = yes ]; then
+    if [ "@CAN@" = yes ] || [ "@CAN@" = full ]; then
         echo "  --reinstall keep|delete   what to do with the data on an installed Pi"
+    fi
+    if [ "@CAN@" = full ]; then
+        echo "  --inventory          print what is installed and what a reinstall would do"
     fi
     exit 0
 fi
@@ -786,7 +789,7 @@ EOF
 HELP_V049="$HERE/tests/fixtures/install_standalone_help_v0.4.9.txt"
 HELP_RC2="$HERE/tests/fixtures/install_standalone_help_v0.5.0-rc.2.txt"
 
-add_release() {  # add_release <tag> <its installer can reinstall: yes|no> [<--help text file>]
+add_release() {  # add_release <tag> <its installer can reinstall: yes, full (with --inventory) or no> [<--help text file>]
     local tag="$1" can="$2" help="${3:-}" src="$CUR_SB/src"
     [ -d "$src/.git" ] || sgit init -q "$src"
     mkdir -p "$src/installers/standalone" "$src/rso_core/tools" "$src/scripts"
@@ -838,7 +841,7 @@ unfinished_sandbox() {  # a Pi whose first install stopped after phase 55, befor
     write_gui_wrapper "$h/projects/RenAndStimPi"
 }
 
-installed_sandbox() {  # installed_sandbox <tag> <its installer can reinstall: yes|no> [<--help text file>]
+installed_sandbox() {  # installed_sandbox <tag> <its installer can reinstall: yes, full (with --inventory) or no> [<--help text file>]
     # A Pi installed at <tag> by the bootstrap: ~/rso/current and the install
     # folder ~/projects/RenAndStimPi, both fetching through the deploy key,
     # which works; the wrappers and the role file of phases 50, 55 and 70.
@@ -4137,6 +4140,58 @@ check "... no new setup copy made" test ! -e "$h/projects/RenAndStimPi"
 check "... the trashed setup copy keeps its origin" test "$(sgit -C "$trash/00" remote get-url origin)" = "$setup_origin"
 check "... the trashed release keeps its origin" \
     test "$(sgit -C "$h/rso/.morebees-trash-20261210T120000Z-42/01" remote get-url origin)" = "$release_origin"
+done_sb
+
+echo "142. --inventory on an installed Pi asks the installed release's installer; the reinstall's flags on a Pi with no finished install are refused (B1, B9)"
+installed_sandbox v0.5.2 full
+run_bootstrap -- --standalone --inventory
+check "--inventory: exit 0, the installed release's installer ran as the operator, with --inventory" \
+    eval 'rc_is 0 && call_has "arg=--inventory" && grep -q "^installer=$CUR_SB/home/rso/current/installers/standalone/install_standalone.sh$" "$CUR_SB/installer_call.txt"'
+check "... no sudo, no sign-in, no temporary copy" \
+    eval '! grep -q "^sudo " "$CUR_SB/events.log" && no_event "gh auth" && out_hasnt "temporary local copy" && out_has "asking the installed release'"'"'s installer"'
+check "... and no install claimed" out_hasnt "is installed."
+done_sb
+installed_sandbox v0.5.1 yes
+run_bootstrap -- --standalone --inventory
+check "--inventory with an installed installer from before it: exit 3, nothing run, and what to do instead" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "The installed release (v0.5.1) has no --inventory to ask: the first release with it is planned for v0.5.2." && out_has "run the one-line command without --inventory: the installer shows what it found and asks before it changes anything (c cancels). Nothing was changed."'
+check "... no sign-in" no_event "gh auth"
+done_sb
+installed_sandbox v0.5.1 yes
+write_journal v0.5.2
+run_bootstrap -- --standalone --inventory
+check "--inventory on a Pi with a reinstall's journal and an installer from before it: exit 3, the journal's note and the blocked note" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "A reinstall has not finished on this Pi: a full run hands it to the installer of" && out_has "has no --inventory to ask. Nothing was changed." && out_has "MoreBees stays blocked" && out_hasnt "c cancels"'
+done_sb
+for flags in "--reinstall delete --confirm-delete=testpi" "--reinstall=delete" "--confirm-delete=testpi" "--inventory"; do
+    fresh_sandbox
+    # shellcheck disable=SC2086  # the flags are split on purpose
+    run_bootstrap -- --standalone $flags
+    first="${flags%% *}"
+    case "$flags" in --reinstall*) first="--reinstall delete" ;; --confirm-delete*) first="--confirm-delete" ;; esac
+    check "a new Pi, $flags: exit 3 before the sign-in, the clone and the installer" \
+        eval 'rc_is 3 && out_has "Run the one-line command without it to install MoreBees. Nothing was changed." && no_event "gh auth login" && no_event "installer ran" && test ! -e "$CUR_SB/home/projects/RenAndStimPi"'
+    check "... naming $first" out_has "$first needs a finished MoreBees install, and this Pi has no MoreBees install."
+    done_sb
+done
+fresh_sandbox
+run_bootstrap -- --standalone --reinstall keep --non-interactive
+check "a new Pi, --reinstall keep: not refused; the installer gets it and installs" \
+    eval 'rc_is 0 && event "installer ran" && call_has "arg=--reinstall" && call_has "arg=keep"'
+check "... and before the hand-off the bootstrap says what it changed itself" \
+    eval 'out_has "before this hand-off, the bootstrap itself: signed in to GitHub" && out_has "cloned or updated ~/projects/RenAndStimPi" && out_has "ran this Pi'"'"'s deploy-key steps"'
+done_sb
+unfinished_sandbox
+run_bootstrap -- --standalone --reinstall delete
+check "an install that stopped part way, --reinstall delete: exit 3, before the steps that finish it" \
+    eval 'rc_is 3 && out_has "--reinstall delete needs a finished MoreBees install, and the install on this Pi stopped part way." && out_has "Run the one-line command without it: it finishes the install. Nothing was changed." && out_hasnt "An unfinished MoreBees install was found" && no_event "gh auth login" && no_event "installer ran"'
+done_sb
+installed_sandbox v0.5.0 yes
+run_bootstrap -- --standalone --reinstall keep --non-interactive
+check "a reinstall whose deploy key works: before the hand-off, the bootstrap says it changed nothing" \
+    eval 'rc_is 0 && event "installer ran" && out_has "before this hand-off, the bootstrap changed nothing on this Pi."'
+check "... and says so before the hand-off line" \
+    eval 'out_before "before this hand-off, the bootstrap changed nothing on this Pi." "handing off to the MoreBees v0.5.0 installer"'
 done_sb
 
 echo
