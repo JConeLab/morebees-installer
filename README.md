@@ -130,13 +130,14 @@ when the Pi's own deploy key cannot fetch the release it needs.
   before an `--only` run of one of them the bootstrap checks that no MoreBees
   window, task or hardware setup is running and that the camera recorder has no
   session open; otherwise it stops and says what is running.
-- Before any `--only` run, of any phase and on any Pi, and before a full run on
-  a Pi with an unfinished reinstall (below), the bootstrap checks that no
-  installer runs: the installer's lock (`/run/lock/morebees-install.lock`, read
+- Before any `--only` run, of any phase and on any Pi, before a full run on a
+  new Pi or one whose install stopped part way, and before a full run on a Pi
+  with an unfinished reinstall (below), the bootstrap checks that no installer
+  runs: the installer's lock (`/run/lock/morebees-install.lock`, read
   without creating it) and any process that runs `install_standalone.sh` (a
-  window or an editor that only names it does not count). Releases from before
-  v0.5.1 have no lock of their own, so a second installer would run beside the
-  first. When one runs, it stops with nothing changed and names it.
+  window, an editor or a pager that only names it does not count). Releases
+  from before v0.5.1 have no lock of their own, so a second installer would run
+  beside the first. When one runs, it stops with nothing changed and names it.
 - **A reinstall that has not finished.** A reinstall (from v0.5.2, planned)
   records its steps in `/var/lib/morebees/reinstall-run.json` and turns the
   launchers into maintenance stubs until it ends; a power cut or a killed run
@@ -145,7 +146,8 @@ when the Pi's own deploy key cannot fetch the release it needs.
   phases of a release cannot run over an unfinished reinstall), and a full run is
   routed as on a provisioned Pi whatever `~/rso/current` and `/etc/rso/role` look
   like (a power cut can leave the role file empty), to the release the journal
-  names, unless `RSO_GIT_REF` names another; that release is not refused as older
+  names, unless `RSO_GIT_REF` names another; that release, named by the journal
+  or by `RSO_GIT_REF` (as the maintenance stub advises), is not refused as older
   than the installed one. While an installer runs (that reinstall, most likely),
   the full run stops too, with nothing changed, before any sign-in or key step.
   When a standalone run is refused on a Pi with the journal or a stub, the
@@ -155,7 +157,9 @@ when the Pi's own deploy key cannot fetch the release it needs.
 - **`--help` or `--dry-run`** without `--only` runs the installed release's
   installer with your arguments, as you and not as root: it prints its help or
   its plan and changes nothing. On a Pi with an unfinished reinstall the bootstrap
-  first says that a full run hands the Pi to the release the journal names instead.
+  first says which release a full run with the same `RSO_GIT_REF` hands the Pi to
+  instead: `RSO_GIT_REF`'s, else the one the journal names, else the release a
+  full run picks.
 - **`--inventory`** shows what a reinstall would do and changes nothing. It goes on
   its own (or with `--verbose`), as the installer requires; with any other option
   the run stops with exit 3. The installer that answers is the one a full run
@@ -298,10 +302,13 @@ hand since) is dropped, and the bootstrap then says only that the running system
 did not start with them.
 
 **When it runs.** On a new Pi, or one whose install stopped part way, it runs
-first, before the sign-in. On a provisioned Pi it runs before an `--only` run or
-a reinstall hands off: after the check for another role on the computer (none
-when a reinstall has not finished), after the check that no installer runs
-(before an `--only` run, and before a reinstall on a Pi with an unfinished one)
+before the sign-in, after the check that no installer runs and, where an install
+stopped part way, the check for another role on the computer (with `--only`
+phases 20, 70, 75 and 90, also the check that MoreBees is not in use). On a
+provisioned Pi it runs before an `--only` run or a reinstall hands off: after
+the check for another role on the computer (none when a reinstall has not
+finished), after the check that no installer runs (before an `--only` run, and
+before a reinstall on a Pi with an unfinished one)
 and, for `--only` runs of phases 20, 70, 75 and 90, after the check that
 MoreBees is not in use, which it repeats for any run before it changes the line
 or advises a restart. On a reinstall it runs before the release is chosen, so a
@@ -682,15 +689,19 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
   it finish or close it, then run the command again.
 - **"A MoreBees installer is running on this Pi"**: an `--only` run, or a full
-  run on a Pi with an unfinished reinstall, found the installer's lock held or a
-  process that runs `install_standalone.sh`. Wait for it to end, then run the
+  run on a new Pi, on one whose install stopped part way or on one with an
+  unfinished reinstall, found the installer's lock held or a process that runs
+  `install_standalone.sh`. Wait for it to end, then run the
   command again.
 - **"A reinstall has not finished on this Pi"** or **"MoreBees stays blocked"**:
   a reinstall was stopped part way (a power cut, a closed terminal), and MoreBees'
   launchers stay maintenance stubs until it is finished or undone. Run the install
-  line again, without `--only`: the release that started the reinstall finishes
-  it, or puts the previous installation back. When that release no longer exists
-  (the bootstrap says so), put `RSO_GIT_REF=<a release tag whose installer can
+  line again, without `--only` (and without an `RSO_GIT_REF` that names another
+  release): the release that started the reinstall finishes it, or puts the
+  previous installation back. When its journal cannot be read, the release a full
+  run picks does that (the installed one when its installer can reinstall,
+  otherwise the newest). When the release that started it no longer exists (the
+  bootstrap says so), put `RSO_GIT_REF=<a release tag whose installer can
   reinstall>` before `bash` in the install line: that release's installer
   finishes or undoes it instead.
 - **"the downloaded bootstrap.sh does not match its pinned SHA-256"** (the install

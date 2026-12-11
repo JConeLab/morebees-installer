@@ -240,7 +240,7 @@ JOURNAL_T=""         # ... and the release it installs, when the journal says
 STUBBED=0            # a launcher is a reinstall's maintenance stub
 INSTALLER_ACTIVITY=() # what _installer_activity found: the lock's holder, installer processes
 ACTIVITY_SHOWN=0     # this run has already printed INSTALLER_ACTIVITY
-JOURNAL_T_REFUSED=0  # the same run again would stop the same way: _blocked_note names RSO_GIT_REF
+JOURNAL_T_REFUSED=0  # the same run again would stop the same way (the journal's target refused, or the card on a Pi with a journal or a stub): _blocked_note names RSO_GIT_REF
 PREREQS_INSTALLED="" # what ensure_prereqs installed with apt-get in this run, in words
 KEY_STEPS_RAN=0      # provision_deploy_key ran the release's deploy-key script in this run
 INVENTORY_RUN=0      # --inventory through the target release's installer (inventory_run)
@@ -2787,12 +2787,19 @@ _blocked_note() {
         warn "RSO_GIT_REF=<a release tag whose installer can reinstall> before bash."
     else
         [[ -z "$JOURNAL_T" ]] || via=" (it hands the Pi to the $JOURNAL_T installer, the release that reinstall installs)"
-        warn "To finish or undo it, run the one-line command again, without --only$via."
+        if [[ -n "${RSO_GIT_REF:-}" && "${RSO_GIT_REF:-}" != "$JOURNAL_T" ]]; then
+            # The same command again goes to RSO_GIT_REF, which may be what was refused.
+            warn "To finish or undo it, run the one-line command again, without --only: with RSO_GIT_REF set to"
+            warn "a release tag whose installer can reinstall, or without RSO_GIT_REF$via."
+        else
+            warn "To finish or undo it, run the one-line command again, without --only$via."
+        fi
     fi
 }
 
 # installer_busy_check: before every --only hand-off, not only for the phases
-# busy_check covers, and before a full run on a Pi with a reinstall's journal:
+# busy_check covers, before a full run on a Pi with a reinstall's journal, and
+# before a full run on a new Pi or one whose install stopped part way:
 # an installer released before the lock (the app's phase 11) cannot keep a
 # second one out, so an installer that runs now stops this run.
 installer_busy_check() {
@@ -3194,11 +3201,13 @@ reinstall_guidance_card() {
     warn "$installed Reinstalling it needs a release"
     warn "whose installer can keep or delete your data (the first is planned for v0.5.2)."
     warn "Run again with RSO_GIT_REF=<a newer tag> when one exists."
-    if [[ "$JOURNAL" == 1 ]]; then
-        # --only waits for the reinstall, and the same run again stops here
-        # again: the blocked note names RSO_GIT_REF as the way out.
+    # On a Pi with a journal or a stub, the same run again stops here again: the
+    # blocked note names RSO_GIT_REF as the way out. --only waits for a reinstall
+    # whose journal is there.
+    if [[ "$JOURNAL" == 1 || "$STUBBED" == 1 ]]; then
         JOURNAL_T_REFUSED=1
-    else
+    fi
+    if [[ "$JOURNAL" != 1 ]]; then
         warn "To repair one part without reinstalling: --only <phase>."
     fi
     warn "Your recorded sessions are in ~/rso/shared/data: never remove ~/rso."
@@ -3214,9 +3223,10 @@ reinstall_guidance_card() {
 resolve_reinstall_target() {
     BOOTSTRAP_STEP="reinstall-target"
     local t="${RSO_GIT_REF:-}" best="" tag what from="RSO_GIT_REF"
-    if [[ -z "$t" && -n "$JOURNAL_T" ]]; then
+    if [[ -n "$JOURNAL_T" ]] && { [[ -z "$t" ]] || [[ "$t" == "$JOURNAL_T" ]]; }; then
         # The release whose installer started the unfinished reinstall: it can
-        # finish or undo it. RSO_GIT_REF still chooses another.
+        # finish or undo it, whether the journal names it or RSO_GIT_REF does (as
+        # the maintenance stub advises). RSO_GIT_REF still chooses another.
         t="$JOURNAL_T"
         from="the target of the reinstall that has not finished"
     fi
@@ -3704,8 +3714,11 @@ main() {
                 fi
                 if _has_info_flag "$@"; then
                     if [[ "$JOURNAL" == 1 ]]; then
-                        warn "A reinstall has not finished on this Pi: a full run hands it to the installer of"
-                        warn "${JOURNAL_T:-the release it was installing}, which finishes or undoes it first; this shows ~/rso/current's installer."
+                        # The release resolve_reinstall_target starts from: RSO_GIT_REF, else the journal's.
+                        local next="${RSO_GIT_REF:-$JOURNAL_T}"
+                        [[ -n "$next" ]] || next="the release a full run picks (the installed one when its installer can reinstall, otherwise the newest)"
+                        warn "A reinstall has not finished on this Pi: a full run${RSO_GIT_REF:+ with this RSO_GIT_REF} hands it to the installer of"
+                        warn "$next, which finishes or undoes it first; this shows ~/rso/current's installer."
                     fi
                     installed_info_run "$@"
                 fi
@@ -3720,19 +3733,25 @@ main() {
                 installed_full_run "$@"
             fi
             # Stopped before phase 70's cutover: the steps of a new Pi finish it,
-            # as running the one-liner again always did.
+            # as running the one-liner again always did. A full run here, as on a
+            # new Pi, first checks that no installer runs: one still running (that
+            # first install, most likely) works from ~/projects/RenAndStimPi, which
+            # this run would sign in for, fetch into and check out, after the NVMe
+            # check. (--only was checked above.)
             refuse_reinstall_flags_uninstalled "the install on this Pi stopped part way" \
                 "Run the one-line command without @: it finishes the install." "$@"
+            _has_only "$@" || installer_busy_check
             info "An unfinished MoreBees install was found; finishing it."
             if [[ -n "$INSTALL_DIR" && "$INSTALL_DIR" != "$HOME/projects/RenAndStimPi" ]]; then
                 warn "The unfinished install used $INSTALL_DIR; this run installs into ~/projects/RenAndStimPi."
             fi
-        elif _has_only "$@"; then
-            installer_busy_check
-        fi
-        if [[ "$INSTALLED" != 1 && "$JOURNAL" != 1 ]]; then
+        else
             refuse_reinstall_flags_uninstalled "this Pi has no MoreBees install" \
                 "Run the one-line command without @ to install MoreBees." "$@"
+            # A new Pi, for --only and for a full run alike: a full run would
+            # sign in, then fetch into ~/projects/RenAndStimPi and check it out
+            # while a running installer works from it.
+            installer_busy_check
         fi
     else
         refuse_reinstall_flags_terminal "$@"
