@@ -17,6 +17,15 @@
 # a workflow in this repository, adds the key through the lab's GitHub App for
 # anyone who can read the app repository (request_key_from_registrar); an
 # admin's own sign-in adds it only when the registrar gives no key that works.
+# On a standalone Pi whose release's key script takes --key-only and
+# --verify-first (MoreBees v0.5.1 and later), the key steps run in this order:
+# GitHub's published SSH host keys into ~/.ssh/known_hosts
+# (seed_github_host_keys), the key and its SSH host block (--key-only), its
+# registration, then the check, which switches the checkout to the key only once
+# GitHub accepts it (--verify-first), so a key that does not work leaves the
+# checkout on HTTPS. An admin's sign-in is asked first whether it may add keys,
+# and a key it adds is checked to be read-only. Older releases and the terminal
+# role keep the single call that switches the checkout first and checks after.
 # The sign-in is removed from this computer as soon as the deploy key works
 # (standalone Pi), or after the installer (terminal). There, and at the end of a
 # run whose key does not work, a sign-in, this run's or a reused one, stays only
@@ -107,6 +116,16 @@ set -Eeuo pipefail
 APP_SLUG="${RSO_APP_REPO:-JConeLab/RenAndStimPi}"
 DEPLOY_ALIAS="github-rso"                     # scripts/setup_terminal_deploy_key.sh
 DEPLOY_KEY="$HOME/.ssh/rso_deploy_ed25519"
+# GitHub's published SSH host keys (gh api meta --jq '.ssh_keys[]'; their SHA256
+# fingerprints are on GitHub's page "GitHub's SSH key fingerprints"), read on
+# 2026-12-10. seed_github_host_keys adds them to ~/.ssh/known_hosts before the
+# key's first SSH contact. If GitHub replaces them, replace these lines:
+# tests/run_tests.sh checks them against the published fingerprints.
+GITHUB_HOST_KEYS=(
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg="
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk="
+)
 # The key registrar (.github/workflows/register-deploy-key.yml in this repository)
 # adds every computer's deploy key; an admin's own sign-in is the fallback.
 KEY_REGISTRAR="${RSO_KEY_REGISTRAR:-1}"
@@ -146,6 +165,7 @@ SIGNIN_OK=0          # GitHub accepted the session it reused (or the token from 
 ACCESS_OK=0          # that session read the app repository in this run (github_signin's check)
 GH_HAS_AUTH_TOKEN="" # this gh has `gh auth token`: yes or no, once _gh_has_auth_token has asked
 SSH_VERIFIED=0       # the deploy key reached the app repository in this run
+KEY_VF=0             # the key steps are --key-only, registration, then --verify-first (provision_deploy_key)
 KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself (an admin's)
 REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
 REGISTRAR_REASON=""  # why that request closed: completed (the key is on the app repository), not_planned, or unknown
@@ -828,6 +848,139 @@ request_key_from_registrar() {
     return 1
 }
 
+# _key_steps <deploy-key script>: that script takes --key-only and --verify-first
+# (MoreBees v0.5.1 and later), the key steps provision_deploy_key uses on a
+# standalone Pi. Every release since v0.2.5 lists its options in its header.
+_key_steps() {
+    [[ -f "$1" ]] && grep -qF -- '--key-only' "$1" 2>/dev/null && grep -qF -- '--verify-first' "$1" 2>/dev/null
+}
+
+# _key_check <checkout> <deploy-key script>: the key's check after a registration.
+# With the newer steps (KEY_VF), --verify-first, which switches the checkout to the
+# key only once GitHub accepts it; else the single call of older releases, which
+# switches it first and checks after.
+_key_check() {
+    if [[ "$KEY_VF" == 1 ]]; then
+        bash "$2" --repo "$1" --verify-first
+    else
+        bash "$2" --repo "$1"
+    fi
+}
+
+# _ssh_words: what a network blocks when the key's check cannot reach GitHub.
+# --verify-first tries port 22, then GitHub's SSH over the HTTPS port; the single
+# call of older releases tries port 22 only.
+_ssh_words() {
+    if [[ "$KEY_VF" == 1 ]]; then
+        printf 'SSH to GitHub on port 22 and on port 443'
+    else
+        printf 'outbound ssh port 22'
+    fi
+}
+
+# seed_github_host_keys: GitHub's published host keys (GITHUB_HOST_KEYS) into
+# ~/.ssh/known_hosts, for github.com and for GitHub's SSH over the HTTPS port
+# ([ssh.github.com]:443), before the key's first SSH contact. The deploy-key
+# script's check then confirms that it reaches GitHub, where it would otherwise
+# trust the first host key it is shown (StrictHostKeyChecking accept-new), and so
+# do the app's update checks, which read the same file. Only the lines not there
+# yet are added (ssh-keygen -F finds hashed ones too); nothing is removed. When
+# the file cannot be written, the check trusts the first key, as before.
+seed_github_host_keys() {
+    local kh="$HOME/.ssh/known_hosts" host key found added=0
+    if ! { mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"; } 2>/dev/null; then
+        _log "could not prepare ~/.ssh for GitHub's host keys"
+        return 0
+    fi
+    for host in github.com "[ssh.github.com]:443"; do
+        for key in "${GITHUB_HOST_KEYS[@]}"; do
+            if [[ -f "$kh" ]]; then
+                found="$(ssh-keygen -F "$host" -f "$kh" 2>/dev/null || true)"
+                if [[ "$found" == *"${key#* }"* ]] || grep -qxF -- "$host $key" "$kh" 2>/dev/null; then
+                    continue
+                fi
+            fi
+            if ! ( umask 077; printf '%s %s\n' "$host" "$key" >> "$kh" ) 2>/dev/null; then
+                _log "could not add GitHub's host keys to $kh"
+                return 0
+            fi
+            added=$((added + 1))
+        done
+    done
+    if (( added > 0 )); then
+        _log "added $added of GitHub's published host keys to $kh"
+    fi
+}
+
+# _prepare_key <checkout> <deploy-key script>: the first key steps with the newer
+# steps (KEY_VF): GitHub's host keys into known_hosts, then the key and its SSH
+# host block (--key-only), which changes no origin. A key that was here before
+# this run is then checked once (--verify-first), so that a key already
+# registered needs no request; its output goes to the log, since a key that does
+# not work yet is added next. Returns 0 when that key works, 1 when the key needs
+# adding, and 2 when the script could not make it.
+_prepare_key() {
+    local repo_dir="$1" setup="$2" had_key=0 out
+    [[ ! -f "$DEPLOY_KEY" ]] || had_key=1
+    seed_github_host_keys
+    bash "$setup" --repo "$repo_dir" --key-only || return 2
+    [[ "$had_key" == 1 ]] || return 1
+    info "checking the deploy key that is here already…"
+    if out="$(bash "$setup" --repo "$repo_dir" --verify-first 2>&1)"; then
+        ok "the deploy key that was here works"
+        _log "deploy key verified (it was here before this run)"
+        return 0
+    fi
+    info "it does not work yet, so it is added next."
+    _log "the deploy key here before this run does not work yet: $(printf '%s\n' "$out" | grep -m1 -E 'refused|did not answer|failed' || true)"
+    return 1
+}
+
+# _may_add_keys: whether this run's GitHub sign-in may add deploy keys to the app
+# repository, which needs admin rights on it: 0 yes, 1 no (GitHub says so), 2
+# unknown (the question failed; on an HTTP error gh prints the error's body).
+_may_add_keys() {
+    local admin
+    admin="$(gh api "repos/$APP_SLUG" --jq .permissions.admin </dev/null 2>/dev/null || true)"
+    case "$admin" in
+        true) return 0 ;;
+        false) return 1 ;;
+    esac
+    return 2
+}
+
+# _check_key_read_only <public key file>: GitHub lists the deploy key this run's
+# sign-in just added as read-only, as gh adds it without --allow-write. When
+# GitHub lists it as able to write, the key goes again, since a computer's key
+# must not be able to change the app repository, and this returns 1. When the
+# list does not answer, or does not show the key, that is logged and the key stays.
+_check_key_read_only() {
+    local want found id="" ro=""
+    want="$(awk 'NR == 1 {print $1 " " $2}' "$1")"
+    found="$(gh api --paginate "repos/$APP_SLUG/keys" \
+        --jq ".[] | select(.key == \"$want\") | \"\(.id) \(.read_only)\"" </dev/null 2>/dev/null || true)"
+    read -r id ro _ <<< "$found" || true
+    case "$ro" in
+        true)
+            _log "GitHub lists the deploy key as read-only (key $id)"
+            return 0 ;;
+        false) ;;
+        *)
+            _log "could not confirm that the deploy key is read-only: GitHub's list of deploy keys did not show it"
+            return 0 ;;
+    esac
+    warn "GitHub lists the deploy key this run added as able to write to $APP_SLUG. A computer's"
+    warn "key must be read-only, so this run removes it."
+    if [[ "$id" =~ ^[0-9]+$ ]] && gh api -X DELETE "repos/$APP_SLUG/keys/$id" </dev/null >/dev/null 2>&1; then
+        KEY_ADDED_BY_SESSION=0
+        _log "removed deploy key $id, which could write"
+    else
+        warn "could not remove it: an admin deletes it under https://github.com/$APP_SLUG/settings/keys"
+        _log "could not remove deploy key ${id:-(no id)}, which can write"
+    fi
+    return 1
+}
+
 # provision_deploy_key <checkout> [<re-run command>]
 provision_deploy_key() {
     BOOTSTRAP_STEP="deploy-key"
@@ -840,6 +993,10 @@ provision_deploy_key() {
     # an admin's own sign-in adds it; when that fails too, the public key is
     # printed for an admin to add. --repo names the checkout whose origin the
     # setup script switches to the key (every release since v0.2.5 takes it).
+    # On a standalone Pi whose release's script has the newer steps (KEY_VF), the
+    # key is made first (_prepare_key) and checked only after its registration
+    # (_key_check), and an admin's sign-in is asked first whether it may add keys
+    # (_may_add_keys); a key it adds is checked to be read-only.
     local repo_dir="$1"
     local setup="$repo_dir/scripts/setup_terminal_deploy_key.sh"
     local rerun="${2:-bash $setup}"
@@ -853,18 +1010,31 @@ provision_deploy_key() {
 
     echo
     info "provisioning the unattended-update deploy key…"
-    if bash "$setup" --repo "$repo_dir"; then
+    if [[ "$ROLE" == standalone ]] && _key_steps "$setup"; then
+        KEY_VF=1
+        local prep=0
+        _prepare_key "$repo_dir" "$setup" || prep=$?
+        if [[ "$prep" == 0 ]]; then
+            SSH_VERIFIED=1
+            return 0
+        fi
+        if [[ "$prep" == 2 ]]; then
+            warn "could not make the deploy key: the deploy-key script above says why. Once that is"
+            warn "fixed, run:"
+            warn "    $rerun"
+            return 0
+        fi
+    elif bash "$setup" --repo "$repo_dir"; then
         SSH_VERIFIED=1
         _log "deploy key verified"
         return 0
     fi
 
-    # Pass 1 generated the key but GitHub does not know it yet: the key
-    # registrar adds it.
+    # The key is made, but GitHub does not know it yet: the key registrar adds it.
     local answered=0
     if [[ -f "$pub" ]] && request_key_from_registrar "$pub"; then
         answered=1
-        if bash "$setup" --repo "$repo_dir"; then
+        if _key_check "$repo_dir" "$setup"; then
             SSH_VERIFIED=1
             ok "the key registrar added the deploy key, and it works"
             _log "deploy key added by the key registrar ($REGISTRAR_ISSUE) and verified"
@@ -875,7 +1045,7 @@ provision_deploy_key() {
             # admin's sign-in could not add it again: say what is left.
             warn "the key registrar registered this computer's key ($REGISTRAR_ISSUE), but it does"
             warn "not work from here yet: GitHub may need a minute more to accept a new key, or this"
-            warn "network blocks outbound ssh port 22. Nothing more is needed from an admin."
+            warn "network blocks $(_ssh_words). Nothing more is needed from an admin."
             warn "Check the key again with:"
             warn "    $rerun"
             warn "(if it prints steps for adding the key, skip them: the key is there)"
@@ -888,40 +1058,61 @@ provision_deploy_key() {
     # No key that works from the registrar: an admin's own sign-in can add it.
     # gh's error, when it fails, tells a key that is in use already from a
     # sign-in that may not add keys.
-    local add_err=""
-    if [[ -f "$pub" ]]; then
+    local add_err="" admin=0 not_admin=0 write_removed=0
+    if [[ -f "$pub" && "$KEY_VF" == 1 ]]; then
+        # Ask first whether this sign-in may add keys, so that an account that may
+        # not is told so, rather than trying an add whose refusal says less.
+        _may_add_keys || admin=$?
+        if [[ "$admin" == 1 ]]; then
+            not_admin=1
+            _log "this run's sign-in has no admin rights on $APP_SLUG, so it does not add the key"
+        fi
+    fi
+    if [[ -f "$pub" && "$not_admin" == 0 ]]; then
         info "adding the key with your own sign-in instead (that needs admin rights on $APP_SLUG)…"
         if add_err="$(gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
                 --title "MoreBees $(hostname) read-only ($(date +%F))" 2>&1 >/dev/null)"; then
             # The key now hangs on this session's token: sign_out keeps the token.
             KEY_ADDED_BY_SESSION=1
             ok "deploy key registered on $APP_SLUG with your sign-in"
-            # Guard the verify pass: an unguarded failure here (key-propagation
-            # delay beyond the setup script's retry budget, or outbound ssh :22
-            # blocked) used to abort the whole bootstrap BEFORE the wizard ran,
-            # with the key already registered. Degrade instead: finish_auth
-            # decides whether the session stays, and says why.
-            if bash "$setup" --repo "$repo_dir"; then
-                SSH_VERIFIED=1
-                _log "deploy key registered with this run's sign-in and verified"
-            else
-                warn "deploy key registered but not verified yet (GitHub propagation delay,"
-                warn "or this network blocks outbound ssh port 22). Continuing; verify later with:"
-                warn "    $rerun"
-                _rerun_caution "$rerun"
+            [[ "$KEY_VF" != 1 ]] || _check_key_read_only "$pub" || write_removed=1
+            if [[ "$write_removed" == 0 ]]; then
+                # Guard the verify pass: an unguarded failure here (key-propagation
+                # delay beyond the setup script's retry budget, or outbound ssh :22
+                # blocked) used to abort the whole bootstrap BEFORE the wizard ran,
+                # with the key already registered. Degrade instead: finish_auth
+                # decides whether the session stays, and says why.
+                if _key_check "$repo_dir" "$setup"; then
+                    SSH_VERIFIED=1
+                    _log "deploy key registered with this run's sign-in and verified"
+                else
+                    warn "deploy key registered but not verified yet (GitHub propagation delay,"
+                    warn "or this network blocks $(_ssh_words)). Continuing; verify later with:"
+                    warn "    $rerun"
+                    _rerun_caution "$rerun"
+                fi
+                return 0
             fi
-            return 0
-        fi
         # GitHub's own refusal (an HTTP 4xx: no admin rights, a key in use) means
         # the key was not added. Any other failure, a lost reply or a 5xx, may
         # have left a key on this session's token: sign_out keeps the token then.
-        if [[ "$add_err" != *"HTTP 4"[0-9][0-9]* ]]; then
+        elif [[ "$add_err" != *"HTTP 4"[0-9][0-9]* ]]; then
             KEY_ADD_UNCERTAIN=1
             _log "deploy-key add failed without a refusal from GitHub: $(printf '%s\n' "$add_err" | tail -n 1)"
         fi
     fi
 
     warn "could not register the deploy key automatically."
+    if [[ "$not_admin" == 1 ]]; then
+        warn "Your GitHub account cannot add deploy keys to $APP_SLUG (that needs admin rights on it),"
+        warn "so this run did not try."
+    fi
+    if [[ "$KEY_VF" == 1 && -f "$pub" ]]; then
+        # The newer steps print the key only when a check fails, which not every
+        # path here ran, and the lines below refer to it.
+        info "this computer's public key, for an admin of $APP_SLUG to add as a read-only deploy key:"
+        cat "$pub" || true
+    fi
     if [[ "$KEY_ADD_UNCERTAIN" == 1 ]]; then
         warn "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on"
         warn "$APP_SLUG already, tied to your sign-in: if it is there, replace it with one the key"
@@ -931,7 +1122,7 @@ provision_deploy_key() {
         # On the app repository already (the registrar's answer, or an earlier
         # run's) but not working from here, or on another repository or account.
         warn "GitHub says this computer's key is already in use: on $APP_SLUG already, where it"
-        warn "does not work from here (this network may block outbound ssh port 22), or on another"
+        warn "does not work from here (this network may block $(_ssh_words)), or on another"
         warn "repository or an account, and then it needs replacing: see \"A key that is in use"
         warn "elsewhere\" in the README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
     elif [[ "$answered" == 1 && "$REGISTRAR_REASON" == not_planned ]]; then
@@ -939,7 +1130,7 @@ provision_deploy_key() {
         warn "Once that is sorted, or a repository admin has added the public key printed above, re-run:"
     elif [[ "$answered" == 1 ]]; then
         warn "The key registrar answered at $REGISTRAR_ISSUE, but the key does not work from"
-        warn "here yet: its answer there says why, or this network blocks outbound ssh port 22."
+        warn "here yet: its answer there says why, or this network blocks $(_ssh_words)."
         warn "Once that is sorted, or a repository admin has added the public key printed above, re-run:"
     elif [[ -n "$REGISTRAR_ISSUE" ]]; then
         warn "Once the key request above is answered, or a repository admin has added the"
@@ -954,13 +1145,16 @@ provision_deploy_key() {
 # _fetches_through_key: the release this computer runs fetches through the
 # deploy-key alias, so a GitHub session cannot help its updates, even while the
 # key does not work: ~/rso/current when it is a checkout, else the checkout this
-# run made, which _ensure_ssh_origin points at the alias on exit once a key exists.
+# run made, which _ensure_ssh_origin points at the alias on exit once a key exists
+# (with the newer key steps, only once the key worked: --verify-first leaves the
+# checkout on HTTPS otherwise).
 _fetches_through_key() {
     if [[ -d "$CUR/.git" ]]; then
         [[ "$(_origin_url "$CUR")" == "git@$DEPLOY_ALIAS:"* ]]
         return
     fi
-    [[ -n "$APP_DIR" && -d "$APP_DIR/.git" && -f "$DEPLOY_KEY" ]]
+    [[ -n "$APP_DIR" && -d "$APP_DIR/.git" && -f "$DEPLOY_KEY" ]] || return 1
+    [[ "$KEY_VF" != 1 ]] || [[ "$(_origin_url "$APP_DIR")" == "git@$DEPLOY_ALIAS:"* ]]
 }
 
 # _release_not_on_key: ~/rso/current is a release checkout whose origin is not
@@ -2913,6 +3107,10 @@ _ensure_ssh_origin() {
     # Only the checkout this run made: an installed Pi's folders are not touched.
     local repo="$APP_DIR"
     [[ -f "$DEPLOY_KEY" && -d "$repo/.git" ]] || return 0
+    # The newer key steps switch the checkout to the key only once it works
+    # (--verify-first), and the standalone installer never re-clones it: a key
+    # that did not work leaves the checkout on HTTPS, where it still fetches.
+    [[ "$KEY_VF" != 1 || "$SSH_VERIFIED" == 1 ]] || return 0
     local want="git@$DEPLOY_ALIAS:$APP_SLUG.git"
     [[ "$(_origin_url "$repo")" == "$want" ]] && return 0
     info "restoring the deploy-key SSH origin (a re-clone had reset it)"
