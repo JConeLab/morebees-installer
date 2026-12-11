@@ -35,12 +35,12 @@ pinned commit itself, checks it against the SHA-256 written into the line, and
 runs it only when the check passes:
 
 ```sh
-mb="$(mktemp)" && curl -fsSL -o "$mb" https://raw.githubusercontent.com/JConeLab/morebees-installer/bda4aa2921b795b59403442b716b70223aa08886/bootstrap.sh && echo "2fdb08981a41f8a364fc8a4cf5cb5cae492d7198bcec37bc07173a54c2fee2ae  $mb" | sha256sum -c --quiet - && bash "$mb"
+mb="$(mktemp)" && curl -fsSL -o "$mb" https://raw.githubusercontent.com/JConeLab/morebees-installer/af23a042bbefb3626f47d5c42cfa70cfbe231505/bootstrap.sh && echo "832dfb8cf553fba0f60c14d279a6fdf03aae5650fddc1ac6fc6d4171496b573f  $mb" | sha256sum -c --quiet - && bash "$mb"
 ```
 
 Whatever is pushed to this repository later, the line runs exactly the file it
-names: commit `bda4aa2921b795b59403442b716b70223aa08886`, SHA-256
-`2fdb08981a41f8a364fc8a4cf5cb5cae492d7198bcec37bc07173a54c2fee2ae`. To pass options, put them after
+names: commit `af23a042bbefb3626f47d5c42cfa70cfbe231505`, SHA-256
+`832dfb8cf553fba0f60c14d279a6fdf03aae5650fddc1ac6fc6d4171496b573f`. To pass options, put them after
 `bash "$mb"` at the end of the line, for example `bash "$mb" --standalone --only 90`;
 to set a variable, put it before: `RSO_GIT_REF=v0.5.0 bash "$mb"`.
 
