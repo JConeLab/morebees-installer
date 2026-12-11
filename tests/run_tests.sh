@@ -3710,7 +3710,7 @@ mkdir -p "$CUR_SB/home/.ssh"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
 check "a key that was here but does not work: checked quietly, then the request, then checked again" \
-    eval 'rc_is 0 && out_has "it does not work yet; asking for it to be added." && event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 3 && out_has "the key registrar added the deploy key, and it works" && out_hasnt "[deploy-key] origin left as it was"'
+    eval 'rc_is 0 && out_has "it does not work yet." && event "gh issue create" && test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 3 && out_has "the key registrar added the deploy key, and it works" && out_hasnt "[deploy-key] origin left as it was"'
 done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
@@ -3796,8 +3796,15 @@ echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap RSO_GIT_REF=v0.5.1 RSO_KEY_REGISTRAR=0 STUB_GH_ADMIN=false -- --standalone --reinstall keep
 check "a reinstall to v0.5.1 whose key fails: the newer steps run on the temporary copy, and an account that may not add keys tries no add" \
     eval 'call_has "release=v0.5.1" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --key-only$" "$CUR_SB/events.log" && no_event "gh repo deploy-key add" && out_has "Your GitHub account cannot add deploy keys"'
-check "... the Pi's own key is checked quietly on the temporary copy first, and the copy's run-again line is never shown" \
-    eval 'grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log" && out_has "it does not work yet; asking for it to be added." && out_hasnt "then run again:" && out_hasnt "[deploy-key] origin left as it was"'
+check "... the Pi's own key is checked quietly on the temporary copy first" \
+    eval 'grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log" && out_has "it does not work yet." && out_hasnt "then run again:" && out_hasnt "[deploy-key] origin left as it was"'
+done_sb
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+rm "$CUR_SB/alias.git"
+run_bootstrap RSO_GIT_REF=v0.5.1 STUB_KEY_VERIFY_FAILS=1 -- --standalone --reinstall keep
+check "a reinstall whose registered key fails its check on the temporary copy: the check is shown, without its run-again line, which names the copy" \
+    eval 'call_has "release=v0.5.1" && out_has "registered this computer'"'"'s key" && out_has "[deploy-key] origin left as it was" && out_hasnt "then run again:" && out_hasnt ".cache/morebees/build."'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3806,6 +3813,14 @@ check "a key the registrar registered that GitHub takes in only later: checked a
     eval 'rc_is 0 && out_has "registered this computer'"'"'s key" && before "installer ran" "deploy-key setup --repo $CUR_SB/home/rso/current --verify-first" && out_has "the deploy key works now, and the release in ~/rso/current fetches through it" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
 check "... and the sign-in leaves, since nothing fetches with it now" \
     eval 'event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && out_hasnt "keeping your GitHub session"'
+check "... and the kept checkout is pointed at the key on exit, with no claim of a re-clone" \
+    eval 'out_has "pointing the checkout in $CUR_SB/home/projects/RenAndStimPi at the deploy key, which works now" && out_hasnt "a re-clone had reset it" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VF_FAILS_FIRST=1 STUB_INSTALLER_RC=130 -- --standalone
+check "a registered key that GitHub takes in late, and an installer that was interrupted: no check after it" \
+    eval 'rc_is 130 && no_event "deploy-key setup --repo $CUR_SB/home/rso/current" && out_hasnt "checking the deploy key once more"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no

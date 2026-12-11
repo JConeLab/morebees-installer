@@ -891,7 +891,7 @@ _key_check() {
 # port 22 does not answer; the single call of older releases uses port 22 only.
 _ssh_words() {
     if [[ "$KEY_VF" == 1 ]]; then
-        printf 'SSH to GitHub (port 22, or port 443 where port 22 does not answer)'
+        printf 'SSH to GitHub on port 22, and on port 443 where port 22 does not answer'
     else
         printf 'outbound ssh port 22'
     fi
@@ -957,7 +957,7 @@ _prepare_key() {
         _log "deploy key verified (it was here before this run)"
         return 0
     fi
-    info "it does not work yet; asking for it to be added."
+    info "it does not work yet."
     _log "the deploy key here before this run does not work yet: $(printf '%s\n' "$out" | grep -m1 -E 'refused|did not answer|failed' || true)"
     return 1
 }
@@ -1022,7 +1022,7 @@ provision_deploy_key() {
     # an admin's own sign-in adds it; when that fails too, the public key is
     # printed for an admin to add. --repo names the checkout whose origin the
     # setup script switches to the key (every release since v0.2.5 takes it).
-    # On a standalone Pi whose release's script has the newer steps (KEY_VF), the
+    # With the standalone role and a release whose script has the newer steps (KEY_VF), the
     # key is made first (_prepare_key) and checked only after its registration
     # (_key_check), and an admin's sign-in is asked first whether it may add keys
     # (_may_add_keys); a key it adds is checked to be read-only.
@@ -1178,8 +1178,9 @@ provision_deploy_key() {
 # key does not work: ~/rso/current when it is a checkout, else the checkout this
 # run made. A terminal role's checkout counts once a key exists, since
 # _ensure_ssh_origin points it at the alias on exit (the wizard may re-clone it);
-# a standalone one by its origin, which only the key script switches (the older
-# single call before its check, --verify-first only once the key works).
+# a standalone one by its origin, which the key script switches (the older
+# single call before its check, --verify-first only once the key works), and
+# _ensure_ssh_origin only on exit after a key that worked.
 _fetches_through_key() {
     if [[ -d "$CUR/.git" ]]; then
         [[ "$(_origin_url "$CUR")" == "git@$DEPLOY_ALIAS:"* ]]
@@ -3140,15 +3141,22 @@ _ensure_ssh_origin() {
     # Only the checkout this run made: an installed Pi's folders are not touched.
     local repo="$APP_DIR"
     [[ -f "$DEPLOY_KEY" && -d "$repo/.git" ]] || return 0
-    # A standalone checkout is never re-cloned, and only the key script switches
-    # it: the older single call before its check, --verify-first only once the
-    # key works. So it is restored only after a key that worked in this run: a key
-    # that did not work, or a run that ended before the key steps, leaves it on
-    # HTTPS, where it still fetches.
+    # A standalone checkout is never re-cloned. The key script switches it (the
+    # older single call before its check, --verify-first only once the key
+    # works), and this hook only after a key that worked in this run, which
+    # covers a key the check after the installer found working (_recheck_key): a
+    # key that did not work, or a run that ended before the key steps, leaves the
+    # checkout on HTTPS, where it still fetches.
     [[ "$ROLE" != standalone || "$SSH_VERIFIED" == 1 ]] || return 0
     local want="git@$DEPLOY_ALIAS:$APP_SLUG.git"
     [[ "$(_origin_url "$repo")" == "$want" ]] && return 0
-    info "restoring the deploy-key SSH origin (a re-clone had reset it)"
+    if [[ "$ROLE" == standalone ]]; then
+        # Reached only after the check after the installer (_recheck_key): the
+        # key works now, and this run left the checkout on HTTPS until then.
+        info "pointing the checkout in $repo at the deploy key, which works now"
+    else
+        info "restoring the deploy-key SSH origin (a re-clone had reset it)"
+    fi
     git -C "$repo" remote set-url origin "$want" 2>/dev/null || true
 }
 
@@ -3165,7 +3173,7 @@ _recheck_key() {
     if ! _release_not_on_key || ! _key_steps "$setup"; then
         return 0
     fi
-    info "checking the deploy key once more, through the release in ~/rso/current…"
+    info "checking the deploy key once more, through the release in ~/rso/current (this can take half a minute)…"
     if out="$(bash "$setup" --repo "$CUR" --verify-first 2>&1)"; then
         SSH_VERIFIED=1
         ok "the deploy key works now, and the release in ~/rso/current fetches through it"
@@ -3208,7 +3216,11 @@ new_install() {
     run_installer "$@" || rc=$?
     cur_after="$(_release_dir)"
     if [[ -n "$cur_after" && "$cur_after" != "$cur_before" ]]; then CUR_NEW=1; fi
-    _recheck_key
+    # Only after an installer that finished, as run_end's closing check: an
+    # interrupted run ends now.
+    if [[ "$rc" == 0 || "$rc" == 2 ]]; then
+        _recheck_key
+    fi
     finish_auth
     run_end "$rc"
 }

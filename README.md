@@ -65,7 +65,8 @@ The application repository is **private**. On a new computer the bootstrap:
    role (`--standalone`, the default on a Raspberry Pi) and MoreBees v0.5.1 or
    later, whose key script takes `--key-only` and `--verify-first`, the computer
    first records GitHub's published SSH host keys, which the bootstrap carries,
-   so that a host showing another key as GitHub's is refused; and the checkout
+   so that a host showing another ED25519, ECDSA or RSA key as GitHub's is
+   refused; and the checkout
    moves to the key only once GitHub accepts it. A key that does not work leaves
    it on HTTPS, and the bootstrap says what its updates need then; a key that
    GitHub registered is checked once more after the installer.
@@ -530,7 +531,8 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
   the key, or your sign-in added one that GitHub listed as able to write, which
-  the bootstrap removed again. When GitHub says that your account may not add
+  the bootstrap removed again, or, when it could not, said where to delete it.
+  When GitHub says that your account may not add
   keys, the bootstrap says so and does not try (with the standalone role and
   MoreBees v0.5.1 or later, which also print the public key there). When adding
   it with your own sign-in failed without GitHub refusing
@@ -549,8 +551,9 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   from an admin. GitHub may need a minute more to accept a new key, or the
   network blocks outbound SSH on port 22; with the standalone role and MoreBees
   v0.5.1 or later, the bootstrap's check and the app's update checks use
-  GitHub's SSH on port 443 where port 22 does not answer, and the bootstrap
-  checks a registered key once more after the installer. Run the printed
+  GitHub's SSH on port 443 where port 22 does not answer, and on a new install
+  the bootstrap checks a registered key once more, through the release its
+  installer made. Run the printed
   command later, or from a network that allows SSH to GitHub: it checks the key
   again and opens no new key request. If it prints the public key with GitHub's
   steps for adding it, skip those: the key is there. From MoreBees v0.5.1 the
