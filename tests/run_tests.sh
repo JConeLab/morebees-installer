@@ -239,6 +239,10 @@ case "$1 ${2:-}" in
         n=$(( $(cat "$STUB_DIR/issue_views" 2>/dev/null || echo 0) + 1 ))
         echo "$n" > "$STUB_DIR/issue_views"
         if [ "$n" -lt "${STUB_REGISTRAR_AFTER:-1}" ]; then echo OPEN; exit 0; fi
+        # STUB_REGISTRAR_LATE=1: no answer until the installer has run.
+        if [ "${STUB_REGISTRAR_LATE:-0}" = 1 ] && ! grep -q "^installer ran" "$STUB_DIR/events.log"; then
+            echo OPEN; exit 0
+        fi
         case "${STUB_REGISTRAR:-approve}" in
             approve)
                 if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/alias.git"; fi
@@ -247,7 +251,19 @@ case "$1 ${2:-}" in
             *) echo OPEN ;;
         esac
         exit 0 ;;
+    "api user")
+        # The signed-in account's name: STUB_GH_USER, or nothing.
+        echo "${STUB_GH_USER:-}"
+        exit 0 ;;
     "api repos/JConeLab/RenAndStimPi")
+        # The app repository itself (--silent): 404, as GitHub answers a private
+        # repository, for an account that cannot read it (STUB_GH_LOGIN_NO_ACCESS=1).
+        # STUB_GH_REPO_UNREACHABLE=1: GitHub cannot be reached, so no answer.
+        if [ "$*" = "api repos/JConeLab/RenAndStimPi --silent" ]; then
+            if [ "${STUB_GH_REPO_UNREACHABLE:-0}" = 1 ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+            if [ "${STUB_GH_LOGIN_NO_ACCESS:-0}" = 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+            exit 0
+        fi
         # Whether the sign-in may add deploy keys (admin rights on the app
         # repository): STUB_GH_ADMIN=true or false; unset fails as gh does on an
         # HTTP error, with the error's JSON body on stdout.
@@ -650,6 +666,8 @@ if [ "${STUB_MAKE_LAYOUT:-0}" = 1 ]; then
         "${STUB_LAYOUT_ORIGIN:-$(git -C "$RSO_INSTALL_DIR" config --get remote.origin.url)}"
     ln -sfn "$rel" "$HOME/rso/current"
 fi
+# STUB_WRITE_ROLE=1: phase 70's cutover ran too, which writes the role file last.
+if [ "${STUB_WRITE_ROLE:-0}" = 1 ]; then echo standalone > "$STUB_DIR/etc/rso/role"; fi
 exit "${STUB_INSTALLER_RC:-0}"
 EOF
 
@@ -747,7 +765,17 @@ if [ "$MODE" = " --verify-first" ]; then
         if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git" || exit 1; fi
         exit 0
     fi
+    # STUB_KEY_REFUSED_LINES=1: the real script's lines for a key GitHub
+    # refuses: the refusal, the steps for an admin to add it, and the key.
+    if [ "${STUB_KEY_REFUSED_LINES:-0}" = 1 ]; then
+        echo "[deploy-key] GitHub refused the key: it is not registered on JConeLab/RenAndStimPi yet, or it was only just added."
+    fi
     echo "[deploy-key] origin left as it was"
+    if [ "${STUB_KEY_REFUSED_LINES:-0}" = 1 ]; then
+        echo "[deploy-key] A repository admin adds this public key as a read-only deploy key:"
+        echo "[deploy-key]   https://github.com/JConeLab/RenAndStimPi/settings/keys -> Add deploy key, 'Allow write access' unchecked"
+        cat "$HOME/.ssh/rso_deploy_ed25519.pub"
+    fi
     echo "[deploy-key] then run again: bash $0 --repo $REPO --verify-first"
     exit 1
 fi
@@ -1040,9 +1068,11 @@ echo "5. the EXIT trap is armed before the sign-in"
 new_sandbox stub
 touch "$CUR_SB/gh_session"
 run_bootstrap STUB_GIT_NO_ACCESS=1 -- --standalone
-check "an account without access stops the run, naming both causes" \
-    eval 'out_has "could not read JConeLab/RenAndStimPi with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached" && rc_is 1'
+check "git that cannot read the app repository while GitHub says the account can: the run says so" \
+    eval 'out_has "could not read JConeLab/MoReBeES with git, although GitHub says this account can read it" && rc_is 1'
 check "the session left behind is reported" out_has "your GitHub session is still signed in"
+check "... with no doubt cast on what GitHub said: a run again reuses it, and how to remove it" \
+    eval 'out_hasnt "This run could not confirm" && out_has "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com"'
 check "the log path is printed" out_has "Bootstrap log:"
 done_sb
 
@@ -1051,7 +1081,7 @@ new_sandbox stub
 run_bootstrap STUB_GH_LOGIN_RC=1 -- --standalone
 check "exit 1 with a failure report" eval 'rc_is 1 && out_has "bootstrap failure report"'
 check "the message names both causes, and which account to sign in with" \
-    out_has "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read JConeLab/RenAndStimPi."
+    out_has "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read JConeLab/MoReBeES."
 check "the report names the bootstrap log" out_has "bootstrap log: $CUR_SB/home/.local/state/morebees/bootstrap-"
 done_sb
 
@@ -1066,7 +1096,7 @@ check "the key registrar added the key, and it verified, first" before "gh issue
 check "the admin's own sign-in added nothing" no_event "gh repo deploy-key"
 check "gh's credential-helper lines removed from ~/.gitconfig" gh_helpers_gone
 check "sign-out: the token stays valid on GitHub, and revoking gh's access there deletes keys" \
-    eval 'out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it on its own." && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh" && out_hasnt "until you revoke it"'
+    eval 'out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it after a year without use." && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh" && out_hasnt "until you revoke it"'
 check "sign-out says the computer updates with its own deploy key, which verified" \
     out_has "signed your GitHub account out of this computer (it updates with its own deploy key)."
 check "installer got the release and the checkout" \
@@ -1659,7 +1689,8 @@ check "asked, with No as the default" out_has "Add them now? This run then stops
 check "Enter: the boot line and the boot folder are as they were" eval 'line_kept && test "$(boot_files)" = "cmdline.txt "'
 check "Enter: the run carries on to the installer, exit 0" eval 'rc_is 0 && event "installer ran"'
 check "Enter: the answer is logged" eval 'grep -qF "asked; answer []: no" "$(the_log)"'
-check "Enter: says how to add them later" out_has "To add the settings later, run again with --add-nvme-power-settings."
+check "Enter: says how to add them later, with the whole install line" \
+    eval 'out_has "The boot line was not changed. To add the settings later, run:" && out_has "curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | bash -s -- --add-nvme-power-settings"'
 done_sb
 new_sandbox stub
 as_pi5_nvme "$OTHER_DRIVE"
@@ -1678,7 +1709,7 @@ run_bootstrap -- --standalone
 check "no terminal: not asked, the boot line as it was, the run carries on" \
     eval '! asked && line_kept && rc_is 0 && event "installer ran"'
 check "no terminal: says how to add them" \
-    out_has "There is no terminal to ask on, so the boot line was not changed. To add them, run again with --add-nvme-power-settings."
+    eval 'out_has "There is no terminal to ask on, so the boot line was not changed. To add them, run:" && out_has "curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | bash -s -- --add-nvme-power-settings"'
 done_sb
 new_sandbox stub
 as_pi5_nvme "$OTHER_DRIVE"
@@ -1804,7 +1835,7 @@ run_bootstrap -- --standalone
 check "another value on the line, on a drive known to disconnect: left to the operator, and exit 3 before the installer" \
     eval 'out_has "sets pcie_aspm=force (needs pcie_aspm=off), which the bootstrap leaves to you" && line_kept && rc_is 3 && no_event "installer ran"'
 check "... with how to edit the line, and the flag that goes on without them" \
-    eval 'out_has "so that it holds these, with no other value for them and all before any bare --: $NVME_ADDED" && out_has "run the same command with --no-nvme-power-settings"'
+    eval 'out_has "so that it holds these, with no other value for them and all before any bare --: $NVME_ADDED" && out_has "To go on without them, run:" && out_has "curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | bash -s -- --no-nvme-power-settings"'
 done_sb
 fresh_sandbox
 as_pi5_nvme "$OTHER_DRIVE"
@@ -2474,7 +2505,7 @@ install_sandbox
 rm "$CUR_SB/raw/$FAKE_COMMIT/bootstrap.sh"
 run_install -- 'cat install.sh | bash'
 check "a download that fails: exit 1, it says so, and nothing ran" \
-    eval 'rc_is 1 && out_has "could not download bootstrap.sh at commit 0123456; nothing was run." && test ! -e "$CUR_SB/bootstrap_ran.txt"'
+    eval 'rc_is 1 && out_has "could not download bootstrap.sh at commit 0123456; nothing was run." && out_has "Check this computer'"'"'s internet connection, then run the same command again." && test ! -e "$CUR_SB/bootstrap_ran.txt"'
 done_sb
 install_sandbox
 size="$(wc -c <"$CUR_SB/install.sh" | tr -d ' ')"
@@ -2565,7 +2596,7 @@ check "how to finish once the request is answered" \
     eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current  # once the install has finished"'
 check "the Pi fetches through its key, so the session leaves after the installer; no update promise" \
     eval 'out_has "so this run signs the session out." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
-check "no close reason to read: the request never closed" no_event "gh api"
+check "no close reason to read: the request never closed" no_event "gh api repos/JConeLab/morebees-installer"
 done_sb
 
 echo "66. the registrar closes the request without a key: the person is sent to its answer"
@@ -2613,10 +2644,10 @@ fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_REGISTRAR=none -- --standalone
 check "exit 0" rc_is 0
 check "the registrar was asked first, then the admin's own sign-in added the key" \
-    eval 'before "gh issue create" "gh repo deploy-key" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in"'
+    eval 'before "gh issue create" "gh repo deploy-key" && out_has "deploy key registered on JConeLab/MoReBeES with your sign-in"'
 check "signed out with --no-revoke" event "gh auth logout --hostname github.com --no-revoke"
 check "the token stays valid on GitHub, and revoking gh's access there deletes keys: said" \
-    eval 'out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it on its own." && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"'
+    eval 'out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it after a year without use." && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"'
 check "and revoking it would delete the key: said" \
     out_has "That sign-in added this computer's deploy key, so revoking it deletes the key, and GitHub"
 done_sb
@@ -2890,7 +2921,7 @@ run_bootstrap GH_TOKEN=test-token STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- 
 check "beside a sign-in stored here, on a Pi that fetches through its key: that sign-in is signed out, the token set aside" \
     eval 'rc_is 0 && event "gh auth logout --hostname github.com" && test ! -e "$CUR_SB/gh_session" && gh_helpers_gone'
 check "... and the run says why, and that this gh does not revoke its token" \
-    eval 'out_has "nothing on this computer fetches through the GitHub session stored here, so this run signs it out." && out_has "This gh does not revoke its token when it signs out; GitHub revokes an unused one on its own."'
+    eval 'out_has "nothing on this computer fetches through the GitHub session stored here, so this run signs it out." && out_has "This gh does not revoke its token when it signs out; GitHub revokes it after a year without use."'
 done_sb
 
 echo "89. a key GitHub calls in use: the reason, and where to read what to do"
@@ -2958,7 +2989,7 @@ for run in 'EOF|1' '502|1' 'EOF|0'; do
     run_bootstrap STUB_MAKE_LAYOUT=1 "STUB_GH_REVOKES=$revokes" STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=$err" \
         RSO_KEY_REGISTRAR=0 -- --standalone
     check "${run%|*}, gh revokes=$revokes: exit 0, and says the key may be there, tied to the sign-in" \
-        eval 'rc_is 0 && out_has "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on" && out_has "JConeLab/RenAndStimPi already, tied to your sign-in: if it is there, replace it with one the key"'
+        eval 'rc_is 0 && out_has "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on" && out_has "JConeLab/MoReBeES already, tied to your sign-in: if it is there, replace it with one the key"'
     if [ "$revokes" = 1 ]; then
         check "${run%|*}: signed out with --no-revoke only" \
             eval 'event "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
@@ -3003,7 +3034,7 @@ for revokes in 0 1; do
         check "a gh that revokes: says so" out_has "(this gh also revokes its token on GitHub)"
     else
         check "an older gh: the token stays valid, and what revoking gh's access there deletes" \
-            eval 'out_has "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it on its own)" && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"'
+            eval 'out_has "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it after a year without use)" && out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"'
     fi
     done_sb
 done
@@ -3182,7 +3213,7 @@ https_release
 ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token RSO_KEY_REGISTRAR=0 -- --terminal
 check "exit 0, and the token added the key, which works" \
-    eval 'rc_is 0 && event "gh repo deploy-key add" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in"'
+    eval 'rc_is 0 && event "gh repo deploy-key add" && out_has "deploy key registered on JConeLab/MoReBeES with your sign-in"'
 check "says that deleting the token deletes the key, and how long the token lasts" \
     eval 'out_has "That token added this computer'"'"'s deploy key: deleting the token also deletes the key." && out_has "That token stays valid on GitHub until you revoke it where it was made"'
 done_sb
@@ -3394,32 +3425,32 @@ echo "125. a run that stops at the access check: the session could not be shown 
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
-run_bootstrap -- --terminal
+run_bootstrap STUB_GH_REPO_UNREACHABLE=1 -- --terminal
 check "a reused sign-in without access, on a Terminal PC whose release fetches over HTTPS: the run stops there, the sign-in left in place" \
-    eval 'rc_is 1 && out_has "could not read JConeLab/RenAndStimPi with this GitHub account" && test -f "$CUR_SB/gh_session"'
+    eval 'rc_is 1 && out_has "could not read JConeLab/MoReBeES with this GitHub account" && test -f "$CUR_SB/gh_session"'
 check "... says so, to keep it only if GitHub could not be reached, and how to remove it" \
-    eval 'out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "keep it if GitHub could not be" && out_has "In that case, remove it with: gh auth logout --hostname github.com"'
+    eval 'out_has "This run could not confirm that the session can read JConeLab/MoReBeES." && out_has "keep it if GitHub could not be" && out_has "In that case, remove it with: gh auth logout --hostname github.com"'
 check "... with no plain word that the release's updates use it" \
     eval 'out_hasnt "fetches over HTTPS with that session." && out_hasnt "When you no longer need it"'
 done_sb
 fresh_sandbox
 https_release
 run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --terminal
-check "this run's own sign-in, without access: the run says so, and to remove it" \
-    eval 'rc_is 1 && event "gh auth login" && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be" && out_hasnt "fetches over HTTPS with that session."'
+check "this run's own sign-in, which GitHub says cannot read the app repository: accept the invitation, stop with 3, and the sign-in leaves" \
+    eval 'rc_is 3 && event "gh auth login" && out_has "This GitHub account cannot read JConeLab/MoReBeES yet." && out_has "accept the invitation in the email GitHub sent you" && event "gh auth logout" && out_hasnt "Remove it with: gh auth logout" && out_hasnt "bootstrap failure report" && out_hasnt "Revoking \"GitHub CLI\""'
 done_sb
 fresh_sandbox
 touch "$CUR_SB/gh_session"
-run_bootstrap -- --standalone
+run_bootstrap STUB_GH_REPO_UNREACHABLE=1 -- --standalone
 check "a new Pi with a reused sign-in without access: the same, with no release to keep it for" \
-    eval 'rc_is 1 && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be"'
+    eval 'rc_is 1 && out_has "This run could not confirm that the session can read JConeLab/MoReBeES." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be"'
 done_sb
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
 run_bootstrap GH_TOKEN=test-token -- --terminal
 check "a token from GH_TOKEN without access, beside a stored sign-in the release uses: the token failed the check, not that sign-in" \
-    eval 'rc_is 1 && out_has "could not read JConeLab/RenAndStimPi with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository" && out_hasnt "This run could not confirm" && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+    eval 'rc_is 1 && out_has "could not read JConeLab/MoReBeES with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository" && out_hasnt "This run could not confirm" && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
 done_sb
 
 echo "126. a run that ends early after the access check, on a Terminal PC whose release fetches over HTTPS, with a deploy key here: point the release at the key, then remove the session"
@@ -3518,14 +3549,14 @@ echo "130. GitHub that cannot be reached after the sign-in check: what the run l
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
-run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 -- --terminal
+run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_GH_REPO_UNREACHABLE=1 -- --terminal
 check "a reused sign-in, a release on HTTPS, and the access check failing with GitHub out of reach: the early-end advice still comes" \
-    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "keep it if GitHub could not be"'
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/MoReBeES." && out_has "keep it if GitHub could not be"'
 done_sb
 fresh_sandbox
 run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 RSO_GIT_REF=v9.9.9 -- --standalone
 check "this run's own sign-in on a new Pi, gh auth status failing after it as when GitHub goes out of reach, and the run stopping later: named, with how to remove it" \
-    eval '! rc_is 0 && event "gh auth login" && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "Remove it with: gh auth logout --hostname github.com"'
+    eval '! rc_is 0 && event "gh auth login" && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com"'
 done_sb
 fresh_sandbox
 https_release
@@ -3552,9 +3583,9 @@ done_sb
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
-run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 -- --terminal
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_REPO_UNREACHABLE=1 -- --terminal
 check "125's first case: the early-end advice still comes" \
-    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi."'
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/MoReBeES."'
 done_sb
 fresh_sandbox
 touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
@@ -3573,9 +3604,9 @@ done_sb
 fresh_sandbox
 https_release
 touch "$CUR_SB/gh_session"
-run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 -- --terminal
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_GH_REPO_UNREACHABLE=1 -- --terminal
 check "125's first case with GitHub out of reach at the end: what the run leaves is still named" \
-    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi."'
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/MoReBeES."'
 done_sb
 
 echo "132. a stored sign-in that this run did not check, or that GitHub rejected: the run says only what holds for it"
@@ -3749,7 +3780,7 @@ run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 STUB_REGISTRAR=refuse S
 check "a key that does not work: the checkout and the release stay on HTTPS, and the sign-in stays for them" \
     eval 'rc_is 0 && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && test -f "$CUR_SB/gh_session" && out_has "keeping your GitHub session"'
 check "... with the public key printed for an admin, and the command to try again, with --verify-first" \
-    eval 'out_has "public key, for an admin of JConeLab/RenAndStimPi to add as a read-only deploy key:" && out_has "ssh-ed25519 AAAA stand-in" && out_has "--verify-first  # once the install has finished"'
+    eval 'out_has "public key, for an admin of JConeLab/MoReBeES to add as a read-only deploy key:" && out_has "ssh-ed25519 AAAA stand-in" && out_has "--verify-first  # once the install has finished"'
 check "... an unknown answer to the admin question tries the add, the script's own run-again line is not shown, and a key nobody registered is not checked again" \
     eval 'event "gh repo deploy-key add" && out_hasnt "[deploy-key] then run again:" && out_has "[deploy-key] origin left as it was" && no_event "deploy-key setup --repo $CUR_SB/home/rso/current"'
 done_sb
@@ -3763,7 +3794,7 @@ fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_ONLY_FAILS=1 -- --standalone
 check "a key the script cannot make: the run says so with the command to run once that is fixed, asks nobody to add a key, and goes on" \
-    eval 'rc_is 0 && out_has "could not set up the deploy key (its key or its SSH host block): the deploy-key script" && out_has "the key, ask the key registrar by hand" && out_has "--verify-first  # once the install has finished" && no_event "gh issue create" && no_event "gh repo deploy-key add" && out_hasnt "could not register the deploy key automatically" && event "installer ran"'
+    eval 'rc_is 0 && out_has "could not set up the deploy key (its key file, or its entry in ~/.ssh/config): the deploy-key script" && out_has "the key, ask the key registrar by hand" && out_has "--verify-first  # once the install has finished" && no_event "gh issue create" && no_event "gh repo deploy-key add" && out_hasnt "could not register the deploy key automatically" && event "installer ran"'
 done_sb
 unfinished_sandbox
 add_release v0.5.1 no
@@ -3773,7 +3804,7 @@ echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 sgit -C "$CUR_SB/home/projects/RenAndStimPi" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
 check "a setup copy an earlier run left on the deploy key, whose key never worked: back on HTTPS before the fetch, then on the key once the registrar's key works" \
-    eval 'rc_is 0 && out_has "the checkout fetched through the deploy key, as an earlier run may have left it before the key" && out_hasnt "could not fetch from the app repository." && call_has "RSO_GIT_REF=v0.5.1" && out_has "the key registrar added the deploy key, and it works" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+    eval 'rc_is 0 && out_has "downloads with your GitHub sign-in for now: an earlier" && out_hasnt "could not download the release into" && call_has "RSO_GIT_REF=v0.5.1" && out_has "the key registrar added the deploy key, and it works" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
@@ -3785,7 +3816,7 @@ echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
 run_bootstrap -- --terminal
 check "the terminal role's checkout on the deploy key, which works: left on the key, and fetched through it" \
-    eval 'rc_is 0 && event "wizard ran" && out_hasnt "the checkout fetched through the deploy key, as an earlier run" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+    eval 'rc_is 0 && event "wizard ran" && out_hasnt "downloads with your GitHub sign-in for now" && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
 done_sb
 unfinished_sandbox
 mkdir -p "$CUR_SB/home/.ssh"
@@ -3793,19 +3824,19 @@ mkdir -p "$CUR_SB/home/.ssh"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap STUB_FETCH_FAILS=1 -- --standalone
 check "a standalone run that ends before the key steps, with an earlier run's key that never worked: the checkout stays on HTTPS" \
-    eval 'rc_is 1 && out_has "could not fetch from the app repository." && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && out_hasnt "restoring the deploy-key SSH origin"'
+    eval 'rc_is 1 && out_has "could not download the release into $CUR_SB/home/projects/RenAndStimPi (network problem? run the same command again)." && test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "https://github.com/JConeLab/RenAndStimPi.git" && out_hasnt "restoring the deploy-key SSH origin"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=false -- --standalone
 check "an account that may not add keys: asked after the request, told so, and no add is tried" \
-    eval 'rc_is 0 && before "gh issue create" "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" && no_event "gh repo deploy-key add" && out_has "Your GitHub account cannot add deploy keys to JConeLab/RenAndStimPi (that needs admin rights on it),"'
+    eval 'rc_is 0 && before "gh issue create" "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" && no_event "gh repo deploy-key add" && out_has "Only the key registrar or an admin of JConeLab/MoReBeES can add this key, so this run did not try"'
 done_sb
 fresh_sandbox
 add_release v0.5.1 no
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=true "STUB_GH_KEY_LIST=17 true" -- --standalone
 check "an admin, when the registrar gives no key: asked first, the add, this key's read-only check, then a second --verify-first after it" \
-    eval 'rc_is 0 && before "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" "gh repo deploy-key add" && before "gh repo deploy-key add" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" && event "select(.key == \"ssh-ed25519 AAAA\")" && test "$(grep -c -- "--verify-first$" "$CUR_SB/events.log")" = 2 && test "$(nth_line_of "$CUR_SB/events.log" "--verify-first" 2)" -gt "$(nth_line_of "$CUR_SB/events.log" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" 1)" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in" && no_event "gh api -X DELETE"'
+    eval 'rc_is 0 && before "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin" "gh repo deploy-key add" && before "gh repo deploy-key add" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" && event "select(.key == \"ssh-ed25519 AAAA\")" && test "$(grep -c -- "--verify-first$" "$CUR_SB/events.log")" = 2 && test "$(nth_line_of "$CUR_SB/events.log" "--verify-first" 2)" -gt "$(nth_line_of "$CUR_SB/events.log" "gh api --paginate repos/JConeLab/RenAndStimPi/keys" 1)" && out_has "deploy key registered on JConeLab/MoReBeES with your sign-in" && no_event "gh api -X DELETE"'
 check "... and that check switched the checkout to the key" \
     eval 'test "$(sgit -C "$CUR_SB/home/projects/RenAndStimPi" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
 done_sb
@@ -3837,7 +3868,7 @@ mkdir -p "$CUR_SB/home/.ssh"
 echo "ssh-ed25519 AAAA stand-in" > "$CUR_SB/home/.ssh/rso_deploy_ed25519.pub"
 run_bootstrap RSO_GIT_REF=v0.5.1 RSO_KEY_REGISTRAR=0 STUB_GH_ADMIN=false -- --standalone --reinstall keep
 check "a reinstall to v0.5.1 whose key fails: the newer steps run on the temporary copy, and an account that may not add keys tries no add" \
-    eval 'call_has "release=v0.5.1" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --key-only$" "$CUR_SB/events.log" && no_event "gh repo deploy-key add" && out_has "Your GitHub account cannot add deploy keys"'
+    eval 'call_has "release=v0.5.1" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --key-only$" "$CUR_SB/events.log" && no_event "gh repo deploy-key add" && out_has "Only the key registrar or an admin of"'
 check "... the Pi's own key is checked quietly on the temporary copy first" \
     eval 'grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log" && out_has "it does not work yet." && out_hasnt "then run again:" && out_hasnt "[deploy-key] origin left as it was"'
 done_sb
@@ -3871,6 +3902,177 @@ check "a check that fails on GitHub's host key: the run points to the README's e
     eval 'rc_is 0 && out_has "GitHub'"'"'s SSH host key did not match the keys this bootstrap carries: see \"Host key" && out_has "Host key verification failed"'
 done_sb
 
+echo "135. first-install messages (2026-12-11): what a new person meets, said plainly"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_LOGIN_NO_ACCESS=1 STUB_GH_USER=new-member -- --standalone
+check "an account GitHub says cannot read the app repository yet: named, told to accept the invitation, exit 3, no failure report" \
+    eval 'rc_is 3 && out_has "new-member cannot read JConeLab/MoReBeES yet." && out_has "accept the invitation in the email GitHub sent you" && out_hasnt "bootstrap failure report" && no_event "installer ran"'
+check "... the sign-in this run made leaves, with no warning about deploy keys, which it never added" \
+    eval 'event "gh auth logout" && out_hasnt "Revoking \"GitHub CLI\"" && out_hasnt "Remove it with:"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_USER=lab-member -- --standalone
+check "a sign-in already on the computer is named, with how to use another account" \
+    eval 'out_has "already signed in to GitHub as lab-member -- reusing that session." && out_has "(To use another account, sign this one out first with gh auth logout --hostname github.com, then run this again.)"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "the sign-in step says what GitHub will ask, and why; the app repository by its new name; no lab-wizard line on a Pi" \
+    eval 'out_has "GitHub asks you to let \"GitHub CLI\" use your repositories" && out_has "authorize with the GitHub account that has access to JConeLab/MoReBeES." && out_has "GitHub access to JConeLab/MoReBeES confirmed" && out_hasnt "Pass --terminal" && out_has "downloading MoreBees to" && out_has "(about 1 GB, progress below)"'
+check "the key step in plain words" out_has "giving this computer its own read-only key for updates (a deploy key)"
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_ADMIN=false -- --standalone
+check "a gh that does not revoke, and an account GitHub says cannot add deploy keys: a calm sign-out, no warning about revoking" \
+    eval 'rc_is 0 && out_has "The sign-in token stays valid on GitHub, unused, until GitHub revokes it after a year without use." && out_hasnt "Revoking \"GitHub CLI\"" && event "gh api repos/JConeLab/RenAndStimPi --jq .permissions.admin"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_ADMIN=true -- --standalone
+check "... an admin's account keeps the warning: its sign-ins may have added keys elsewhere" \
+    out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 -- --standalone
+check "an interrupt after phase 70's cutover (~/rso/current and the role file): the install line with --only for the last steps" \
+    eval 'rc_is 130 && out_has "Interrupted after the installer had set up ~/rso/current, so this Pi now counts as" && out_has "curl -fsSL https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh | bash -s -- --only 75,80,90" && out_hasnt "it finishes or undoes what was started"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_INSTALLER_RC=130 -- --standalone
+check "... before the cutover, ~/rso/current alone: the next run finishes the install, so the plain line" \
+    eval 'rc_is 130 && out_has "Interrupted. Run the same command again: it finishes or undoes what was started." && out_hasnt "counts as"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 RSO_GIT_REF=v0.4.9 -- --standalone
+check "... with a setting of the person's own (RSO_GIT_REF): their own command, with --only added" \
+    eval 'rc_is 130 && out_has "the same command again, with --only 75,80,90 at its end (a command that ends in a bare \"bash\" becomes \"bash -s -- --only 75,80,90\")" && out_hasnt "| bash -s -- --only"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 -- --standalone --no-nvme-power-settings
+check "... a declined NVMe answer goes with the line, so the new run does not undo it" \
+    eval 'rc_is 130 && out_has "| bash -s -- --only 75,80,90 --no-nvme-power-settings"'
+done_sb
+fresh_sandbox
+mkdir -p "$CUR_SB/etc/rso" && echo standalone > "$CUR_SB/etc/rso/role"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_WRITE_ROLE=1 STUB_INSTALLER_RC=130 -- --standalone
+check "... a role file left without ~/rso/current: once this run makes both, the --only line too" \
+    eval 'rc_is 130 && out_has "| bash -s -- --only 75,80,90" && out_hasnt "it finishes or undoes what was started"'
+done_sb
+fresh_sandbox
+mv "$CUR_SB/bin/gh" "$CUR_SB/bin/gh.stub"
+cat > "$CUR_SB/bin/gh" <<'GHEOF'
+#!/usr/bin/env bash
+# A Ctrl+C while the key request is opened: SIGINT to the outermost bootstrap.
+if [ "$1 $2" = "issue create" ]; then
+    pid="$PPID" top=""
+    while [ -n "$pid" ] && [ "$pid" != 1 ]; do
+        if /bin/ps -o args= -p "$pid" 2>/dev/null | grep -q "bootstrap.sh"; then top="$pid"; fi
+        pid="$(/bin/ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    done
+    [ -z "$top" ] || kill -INT "$top"
+fi
+exec "$(dirname "$0")/gh.stub" "$@"
+GHEOF
+chmod +x "$CUR_SB/bin/gh"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a Ctrl+C before the installer: run the same command again to carry on, and the sign-in it leaves is named" \
+    eval 'rc_is 130 && out_has "Interrupted. Run the same command again to carry on." && out_has "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com" && no_event "installer ran"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR_LATE=1 STUB_GH_ADMIN=false -- --standalone
+check "a key registrar that answers only during the installer: asked once more, and the key checked through the release" \
+    eval 'rc_is 0 && out_has "did not answer within" && event "gh api repos/JConeLab/morebees-installer/issues/42 --jq .state_reason" && out_has "the key registrar has since added this computer'"'"'s key" && out_has "the deploy key works now, and the release in ~/rso/current fetches through it" && event "gh auth logout"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=none STUB_GH_ADMIN=false -- --standalone
+check "a key request still open after the installer: its address again, the command that finishes, and who to ask if it stays open" \
+    eval 'rc_is 0 && out_has "Your key request is still open: https://github.com/JConeLab/morebees-installer/issues/42" && out_has "Once the key registrar answers it, point the release at the key with:" && out_has "If it stays open, send this computer" && out_has "Only the key registrar or an admin of JConeLab/MoReBeES can add this key"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VF_FAILS_FIRST=1 STUB_KEY_REFUSED_LINES=1 -- --standalone
+check "a key the registrar added that GitHub does not take in yet: the key script's steps for an admin, and the key after them, are left out" \
+    eval 'rc_is 0 && out_has "GitHub refused the key" && out_has "Nothing more is needed from an admin" && out_hasnt "A repository admin adds this public key" && out_hasnt "ssh-ed25519 AAAA stand-in" && out_hasnt "/settings/keys -> Add deploy key"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_KEY_VERIFY_FAILS=1 STUB_KEY_REFUSED_LINES=1 STUB_REGISTRAR=refuse STUB_GH_ADMIN=false -- --standalone
+check "... a request the registrar refused keeps them: an admin may still add the key" \
+    out_has "A repository admin adds this public key"
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 "STUB_GH_DEPLOYKEY_ERR=error connecting to api.github.com" RSO_KEY_REGISTRAR=0 -- --standalone
+check "an add whose connection never opened: no claim that a key may be tied to the sign-in, and the cause named" \
+    eval 'rc_is 0 && out_has "GitHub could not be reached, so the key was not added." && out_hasnt "so the key may be on"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_REGISTRAR=none -- --standalone
+check "a key the person's own sign-in added: the closing lines say that sign-in holds it" \
+    eval 'rc_is 0 && out_has "Future updates arrive inside the app." && out_has "This computer'"'"'s key was added with your own GitHub sign-in, and goes when that sign-in is revoked:" && out_has "GitHub revokes it a year after its last use"'
+done_sb
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_REGISTRAR=none -- --standalone
+check "... a key a token added: it goes with the token, and no year is claimed for a token" \
+    eval 'rc_is 0 && out_has "This computer'"'"'s key was added with your own GitHub token, and goes when that token is deleted or expires." && out_hasnt "about a year from now"'
+done_sb
+
+echo "136. first-install messages, after their review (2026-12-11)"
+fresh_sandbox
+printf 'Raspberry Pi 4 Model B Rev 1.5\0' > "$CUR_SB/dt_model"
+run_bootstrap STUB_MAKE_LAYOUT=1 --
+check "no role flag on a Pi: the detection line, and no lab-wizard hint" \
+    eval 'rc_is 0 && out_has "Raspberry Pi detected: this sets up MoreBees for a single rig (the standalone setup)." && out_hasnt "Pass --terminal"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+check "a reused sign-in on a gh that revokes: the hint to sign it out keeps its token (--no-revoke)" \
+    out_has "(To use another account, sign this one out first with gh auth logout --hostname github.com --no-revoke, then run this again.)"
+done_sb
+fresh_sandbox
+https_release
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 STUB_GH_REPO_UNREACHABLE=1 -- --terminal
+check "this run's own sign-in failing the access check with GitHub out of reach: could not confirm, and how to remove it" \
+    eval 'rc_is 1 && event "gh auth login" && out_has "This run could not confirm that the session can read JConeLab/MoReBeES." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be" && out_hasnt "cannot read JConeLab/MoReBeES yet"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone
+check "a reused sign-in GitHub says cannot read the app repository: exit 3, sign it out first, and how" \
+    eval 'rc_is 3 && out_has "This GitHub account cannot read JConeLab/MoReBeES yet." && out_has "sign this one out first (below)" && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "could not confirm" && no_event "gh auth logout"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_REGISTRAR=none STUB_GH_ADMIN=true STUB_KEY_VF_FAILS_FIRST=1 -- --standalone
+check "a key the admin's own sign-in added after the registrar's wait: no late look at the request, no advice to send the key" \
+    eval 'rc_is 0 && out_has "deploy key registered on JConeLab/MoReBeES with your sign-in" && out_hasnt "Your key request is still open" && out_hasnt "If it stays open, send this computer"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_MAKE_LAYOUT=1 GH_TOKEN=test-token STUB_REGISTRAR=refuse STUB_GH_ADMIN=false -- --standalone
+check "with GH_TOKEN, what GitHub says of the token's account does not hide the warning about the stored sign-in" \
+    out_has "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"
+done_sb
+fresh_sandbox
+as_pi5_nvme "$OTHER_DRIVE"
+keep_line
+printf '\n' > "$CUR_SB/tty"
+run_bootstrap RSO_GIT_REF=v0.4.9 -- --standalone
+check "NVMe advice for a run with a setting of the person's own: their own command, with the option added" \
+    eval 'out_has "To add the settings later, run:" && out_has "the same command again, with --add-nvme-power-settings at its end (a command that ends in a bare \"bash\" becomes \"bash -s -- --add-nvme-power-settings\")" && out_hasnt "| bash -s -- --add-nvme-power-settings"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap -- --terminal
+check "git that cannot read the app repository while GitHub says the account can, on a release that fetches over HTTPS: the sign-in is not doubted, and the release's use of it is named" \
+    eval 'rc_is 1 && out_has "although GitHub says this account can read it" && out_hasnt "This run could not confirm" && out_hasnt "keep it if GitHub could not be" && out_has "The release in ~/rso/current fetches over HTTPS with that session." && test -f "$CUR_SB/gh_session"'
+done_sb
+
 # A reinstall's run journal (the app installer's phase 3b) on the sandbox's Pi.
 write_journal() {  # write_journal <its target T> [<mode: keep (default) or delete>]
     mkdir -p "$CUR_SB/var/lib/morebees"
@@ -3883,7 +4085,7 @@ write_stub() {  # write_stub <launcher>: a reinstall's maintenance stub in its p
 }
 lock_file() { echo "$CUR_SB/run/lock/morebees-install.lock"; }
 
-echo "135. a reinstall that has not finished: --only refused before routing, and how MoreBees is released"
+echo "137. a reinstall that has not finished: --only refused before routing, and how MoreBees is released"
 installed_sandbox v0.5.0 yes
 write_journal v0.5.0
 write_stub renandstimpi-gui
@@ -3914,7 +4116,7 @@ check "... the installer named before the refusal, and only once" \
     eval 'out_before "A MoreBees installer is running on this Pi:" "so --only is not run:" && [ "$(grep -cF "A MoreBees installer is running on this Pi:" "$CUR_SB/out.txt")" = 1 ]'
 done_sb
 
-echo "136. a reinstall that has not finished: a full run is routed as provisioned, to the journal's target"
+echo "138. a reinstall that has not finished: a full run is routed as provisioned, to the journal's target"
 installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
 add_release v0.5.1 yes
@@ -3952,7 +4154,7 @@ check "... the temporary copy, made from nothing, gets an origin, so the key ste
     eval 'out_hasnt "No such remote" && out_hasnt "not work from here yet" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log"'
 done_sb
 
-echo "137. the journal's target: not refused as older than the installed release; RSO_GIT_REF still chooses"
+echo "139. the journal's target: not refused as older than the installed release; RSO_GIT_REF still chooses"
 installed_sandbox v0.5.1 yes
 add_release v0.5.0 yes
 write_journal v0.5.0
@@ -4064,7 +4266,7 @@ check "... with a journal that cannot be read: names no release it cannot know" 
     eval 'rc_is 0 && out_has "the release a full run picks (the installed one when its installer can reinstall, otherwise the newest), which finishes" && out_has "If neither can reinstall, a full run stops with nothing changed." && out_hasnt "the release it was installing"'
 done_sb
 
-echo "138. --only while an installer runs: refused, naming it, whatever the phase; a full run on a new or unfinished Pi too"
+echo "140. --only while an installer runs: refused, naming it, whatever the phase; a full run on a new or unfinished Pi too"
 installed_sandbox v0.4.9 no
 mkdir -p "$CUR_SB/run/lock"
 if command -v flock >/dev/null 2>&1; then
@@ -4153,7 +4355,7 @@ run_bootstrap -- --standalone
 check "a full run on a new Pi with no installer running: not refused" eval 'rc_is 0 && event "installer ran"'
 done_sb
 
-echo "139. a maintenance stub without a journal: a refusal says MoreBees stays blocked"
+echo "141. a maintenance stub without a journal: a refusal says MoreBees stays blocked"
 installed_sandbox v0.4.9 no
 write_stub rso-standalone-gui
 echo "4321 python3 -m renandstimpi.gui_launcher.app" > "$CUR_SB/ps.txt"
@@ -4168,7 +4370,7 @@ run_bootstrap -- --standalone --only 75
 check "no stub and no journal: the refusal alone" eval 'rc_is 3 && out_hasnt "MoreBees stays blocked"'
 done_sb
 
-echo "140. RSO_KEEP_BUILD_CLONE reaches a reinstall's installer"
+echo "142. RSO_KEEP_BUILD_CLONE reaches a reinstall's installer"
 installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
 run_bootstrap RSO_KEEP_BUILD_CLONE=1 -- --standalone
@@ -4180,7 +4382,7 @@ run_bootstrap -- --standalone
 check "unset: not passed" eval 'rc_is 0 && call_has "RSO_KEEP_BUILD_CLONE=<unset>"'
 done_sb
 
-echo "141. a reinstall that has not finished, with v0.5.1's key steps: a full run while an installer runs, and a key set up on the temporary copy only"
+echo "143. a reinstall that has not finished, with v0.5.1's key steps: a full run while an installer runs, and a key set up on the temporary copy only"
 installed_sandbox v0.5.0 yes
 add_release v0.5.1 yes
 write_journal v0.5.1
@@ -4242,7 +4444,7 @@ check "... the trashed release keeps its origin" \
     test "$(sgit -C "$h/rso/.morebees-trash-20261210T120000Z-42/01" remote get-url origin)" = "$release_origin"
 done_sb
 
-echo "142. --inventory reads only, through the installed or the target release's installer; the reinstall's flags on a Pi with no finished install are refused (B1, B9)"
+echo "144. --inventory reads only, through the installed or the target release's installer; the reinstall's flags on a Pi with no finished install are refused (B1, B9)"
 installed_sandbox v0.5.2 full
 as_pi5_nvme "$KC3000"
 keep_line
@@ -4459,9 +4661,18 @@ add_release v0.5.2 full
 rm "$CUR_SB/alias.git"
 sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
 cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
-run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone --inventory
-check "--inventory that signed in with an account that cannot read the app: the run fails, and its exit signs that sign-in out and puts ~/.gitconfig back" \
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 STUB_GH_REPO_UNREACHABLE=1 -- --standalone --inventory
+check "--inventory that signed in, then could not read the app with GitHub out of reach: the run fails, and its exit signs that sign-in out and puts ~/.gitconfig back" \
     eval 'rc_is 1 && event "gh auth login" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig" && no_event "installer ran"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --standalone --inventory
+check "--inventory that signed in with an account GitHub says cannot read the app: refused, signed out, and ~/.gitconfig put back" \
+    eval 'rc_is 3 && out_has "cannot read JConeLab/MoReBeES yet" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig" && no_event "installer ran"'
 done_sb
 installed_sandbox v0.5.1 no
 add_release v0.5.2 full
@@ -4501,7 +4712,7 @@ if (
     github_signin() { echo "SIGNIN"; }
     MISSING=""
     command() { if [ "$1" = -v ]; then case " $MISSING " in *" $2 "*) return 1 ;; esac; fi; builtin command "$@"; }
-    APP_SLUG=JConeLab/RenAndStimPi SIGNIN_REACHED=0 INVENTORY_RUN=1
+    APP_SLUG=JConeLab/RenAndStimPi APP_SHOWN=JConeLab/MoReBeES SIGNIN_REACHED=0 INVENTORY_RUN=1
     MISSING=gh
     out="$(signin_fallback || true)"
     case "$out" in *"REFUSED: --inventory installs nothing, and signing in to GitHub here needs gh, which is not installed. To see the inventory, install the GitHub CLI (https://github.com/cli/cli/blob/trunk/docs/install_linux.md), then run the same command again. Without --inventory, the command reinstalls. Nothing was changed."*) ;; *) echo "    got (no gh): $out"; exit 1 ;; esac

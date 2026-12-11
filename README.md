@@ -5,6 +5,16 @@ Ubuntu Terminal PC or a Raspberry Pi.
 
 ## Install
 
+Before you start, you need:
+
+- a GitHub account that can read the app repository, `JConeLab/MoReBeES`
+  (GitHub also answers to its old name, `JConeLab/RenAndStimPi`, which the
+  bootstrap still uses). If a lab admin invited you, accept the invitation in
+  the email GitHub sent you first;
+- a phone or another device to enter a one-time code on;
+- about 1 GB to download and about half an hour;
+- an account with `sudo` rights on the computer (see [Requirements](#requirements)).
+
 Paste this line into a terminal on the computer you are setting up:
 
 ```sh
@@ -54,7 +64,7 @@ The application repository is **private**. On a new computer the bootstrap:
    URL in any browser (your phone works), enter the code and authorize with the
    GitHub account that has access to the app repository. Nothing else is asked:
    no git question, no Enter, and no browser opens on the computer itself.
-3. **Clones the latest release** and **provisions unattended updates**: it
+3. **Downloads the latest release** and **sets up its updates**: it
    generates a read-only
    [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
    scoped to the app repository and gets it added there by the **MoreBees key
@@ -62,14 +72,9 @@ The application repository is **private**. On a new computer the bootstrap:
    the app repository. This opens a public issue in this repository (see
    [Your GitHub sign-in](#your-github-sign-in)). Only when the registrar gives
    no key that works does an admin's own sign-in add it. With the standalone
-   role (`--standalone`, the default on a Raspberry Pi) and MoreBees v0.5.1 or
-   later, whose key script takes `--key-only` and `--verify-first`, the computer
-   first records GitHub's published SSH host keys, which the bootstrap carries,
-   so that a host showing another ED25519, ECDSA or RSA key as GitHub's is
-   refused; and the checkout
-   moves to the key only once GitHub accepts it. A key that does not work leaves
-   it on HTTPS, and the bootstrap says what its updates need then; a key that
-   GitHub registered is checked once more after the installer.
+   role and MoreBees v0.5.1 or later, a key that does not work leaves the
+   computer fetching over HTTPS, and the bootstrap says what its updates need
+   then (how the key is checked: [Security notes](#security-notes)).
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
@@ -395,7 +400,7 @@ Environment variables (put them before `bash` in the install line, or before
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `RSO_APP_REPO` | app repository slug | `JConeLab/RenAndStimPi` |
+| `RSO_APP_REPO` | app repository slug (GitHub now names it `JConeLab/MoReBeES` and forwards the old name, which the bootstrap keeps for now) | `JConeLab/RenAndStimPi` |
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
 | `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository. A classic token needs the scopes `repo` and `read:org` (without `read:org`, gh before 2.40, including Raspberry Pi OS Bookworm's 2.23, calls it not signed in); a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write*. The bootstrap stores nothing of it; a sign-in already stored on the computer is treated as a reused one (see [Your GitHub sign-in](#your-github-sign-in)) | none (browser device flow) |
 | `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b), and in a reinstall (from v0.5.2, planned), where a Keep keeps it at the end and a Delete leaves it out of what it removes; passed to the installer on `sudo`'s command line, for a new install and a reinstall | unset |
@@ -411,10 +416,10 @@ stops before the installer runs, and says what it means:
 |---|---|
 | 0 | MoreBees is installed; or, for `--help`, `--dry-run` and `--inventory`, the answer was printed and nothing was installed. |
 | 2 | Installed with problems; the installer's log names them. |
-| 3 | Stopped before installing; nothing was changed. The message above says why. |
+| 3 | Stopped before installing, as the message above says: the installer changed nothing. What the bootstrap had already done on a new computer (gh, the download in `~/projects/RenAndStimPi`, the deploy key) stays, and the next run reuses it. |
 | 4 | The reinstall did not finish, and the previous installation was put back. |
 | 5 | The bootstrap added the NVMe power settings to the boot line and stopped before installing, or found that restart still to come. Restart the Pi, then run the same command again. No other stop ends with 5: an installer that stops with 5 makes the bootstrap exit 1, with a failure report, and so does any other 5. |
-| 129, 130, 143 | Interrupted. Run the same command again: it finishes or undoes what was started. |
+| 129, 130, 143 | Interrupted. Run the same command again: it finishes or undoes what was started. On a Pi whose installer had already made it count as installed (`~/rso/current` and the role file `/etc/rso/role`, which phase 70 writes near its end), the bootstrap prints the install line with `--only 75,80,90` instead, which runs the install's last steps and keeps the setup copy in `~/projects/RenAndStimPi`. |
 | 1 or another | Something failed; a failure report to copy and paste is printed. |
 
 The closing line "Future updates arrive inside the app" appears only when it is
@@ -534,6 +539,13 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 
 ## Security notes
 
+- With the standalone role (`--standalone`, the default on a Raspberry Pi) and
+  MoreBees v0.5.1 or later, whose key script takes `--key-only` and
+  `--verify-first`, the computer first records GitHub's published SSH host
+  keys, which the bootstrap carries, so that a host showing another ED25519,
+  ECDSA or RSA key as GitHub's is refused; and the checkout moves to the key
+  only once GitHub accepts it. A key that GitHub registered is checked once
+  more after the installer.
 - `install.sh` runs `bootstrap.sh` only at the pinned commit, and only after
   checking its SHA-256. The install line reads `install.sh` from `main`, which
   changes only through a pull request with green CI (a ruleset on `main`); the
@@ -578,6 +590,10 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 
 ## Troubleshooting
 
+- **"... cannot read JConeLab/MoReBeES yet"**: GitHub says this account cannot
+  see the private app repository. If a lab admin invited you, accept the
+  invitation in the email GitHub sent you, then run the command again; if not,
+  ask an admin to invite the account. A sign-in this run made is signed out.
 - **"could not read ... with this GitHub account"**: the account cannot read the
   private app repository, or GitHub could not be reached. For the first, ask an
   admin to invite the account; for the second, run the command again once GitHub

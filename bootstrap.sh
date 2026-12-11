@@ -93,8 +93,8 @@
 #   ... --no-nvme-power-settings               # Pi 5 on NVMe: never add them or stop for them
 #
 # Exit status: the installer's own (0 installed, 2 installed with problems,
-# 3 stopped before installing with nothing changed, 4 reinstall undone,
-# 129/130/143 interrupted); 1 when the bootstrap itself fails, with a failure
+# 3 stopped before installing, the installer having changed nothing, 4
+# reinstall undone, 129/130/143 interrupted); 1 when the bootstrap itself fails, with a failure
 # report to paste; 5 when the bootstrap added the NVMe power settings to the
 # boot line and stopped for a restart, or found that restart still to come. An
 # installer's own 5 becomes 1, with the failure report, and so does any other
@@ -119,6 +119,12 @@
 set -Eeuo pipefail
 
 APP_SLUG="${RSO_APP_REPO:-JConeLab/RenAndStimPi}"
+# The name people read: GitHub renamed the app repository JConeLab/MoReBeES and
+# forwards the old name, which every address and command here keeps until after V1.
+APP_SHOWN="${RSO_APP_REPO:-JConeLab/MoReBeES}"
+# The short install command (README: Install), for advice that adds an option to
+# it: an option typed after a bare "| bash" never reaches the bootstrap.
+INSTALL_URL="https://raw.githubusercontent.com/JConeLab/morebees-installer/main/install.sh"
 DEPLOY_ALIAS="github-rso"                     # scripts/setup_terminal_deploy_key.sh
 DEPLOY_KEY="$HOME/.ssh/rso_deploy_ed25519"
 # GitHub's published SSH host keys (gh api meta --jq '.ssh_keys[]'; their SHA256
@@ -182,6 +188,10 @@ KEY_ADDED_BY_SESSION=0  # this run's GitHub session added the deploy key itself 
 REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, as a URL
 REGISTRAR_REASON=""  # why that request closed: completed (the key is on the app repository), not_planned, or unknown
 KEY_ADD_UNCERTAIN=0  # this run's session tried to add the key and failed without a refusal from GitHub (it may exist)
+APP_ADMIN=""         # GitHub said this run's account can (yes) or cannot (no) add deploy keys to the app repository
+NO_ACCESS=0          # GitHub answered 404 for the app repository to this run's account (_no_access_yet)
+APP_READABLE=0       # GitHub said this run's account can read the app repository, though git could not (_no_access_yet)
+BECAME_PROVISIONED=0 # this run's installer made the Pi count as installed: ~/rso/current and the role file (new_install)
 SIGNED_OUT=0
 STORED_BESIDE_TOKEN=0  # sign_out found a sign-in stored here beside a token in GH_TOKEN or GITHUB_TOKEN
 AUTH_FINISHED=0
@@ -307,6 +317,28 @@ refuse() {
     exit 3
 }
 
+# _install_line <option>...: how to run the install again with these options
+# added. The whole short command only for a run that had no options or settings
+# of its own (a Pi's role flag aside); otherwise the person's own command, which
+# may carry more (a pinned release, a token, --only), with these added. The run's
+# NVMe answer goes with it, so the new run does not undo it.
+_install_line() {
+    local opts="$*"
+    if [[ "$NVME_DECLINE" == 1 && " $opts " != *" --no-nvme-power-settings "* ]]; then
+        opts="$opts --no-nvme-power-settings"
+    fi
+    if [[ "$NVME_FORCE" == 1 && " $opts " != *" --add-nvme-power-settings "* ]]; then
+        opts="$opts --add-nvme-power-settings"
+    fi
+    if [[ ${#ARGS[@]} -eq 0 && "$ROLE" != terminal
+          && -z "${RSO_GIT_REF:-}${RSO_APP_REPO:-}${RSO_KEY_REGISTRAR:-}${RSO_KEY_REGISTRAR_REPO:-}" \
+          && -z "${RSO_KEEP_BUILD_CLONE:-}${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        printf 'curl -fsSL %s | bash -s -- %s\n' "$INSTALL_URL" "$opts"
+    else
+        printf 'the same command again, with %s at its end (a command that ends in a bare "bash" becomes "bash -s -- %s")\n' "$opts" "$opts"
+    fi
+}
+
 # _state_dir: the bootstrap's own folder, for its log and the record of a
 # restart it asked for. XDG_STATE_HOME counts only when it is absolute.
 _state_dir() {
@@ -361,8 +393,7 @@ parse_role() {
         # it here would be a guaranteed-wrong install. Detect and say so.
         if grep -qi "raspberry pi" "$DT_MODEL" 2>/dev/null; then
             ROLE="standalone"
-            info "Raspberry Pi detected -- installing the single-rig standalone setup."
-            info "Pass --terminal to install the lab wizard flow instead."
+            info "Raspberry Pi detected: this sets up MoreBees for a single rig (the standalone setup)."
         else
             ROLE="terminal"
         fi
@@ -406,8 +437,10 @@ ensure_prereqs() {
     if ! command -v gh >/dev/null; then
         info "installing the GitHub CLI (gh)…"
         if ! sudo apt-get install -y gh 2>/dev/null; then
-            # Debian Bookworm (Raspberry Pi OS) has no gh package -- use the
-            # official GitHub CLI apt repository (their documented install).
+            # Not in this system's apt sources: use the official GitHub CLI apt
+            # repository (their documented install). Raspberry Pi OS Bookworm's
+            # own sources have Debian's gh 2.23.0, which the line above installs
+            # when the package lists are current.
             sudo install -d -m 0755 /usr/share/keyrings
             curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
                 | sudo tee /usr/share/keyrings/githubcli-archive-keyring.gpg >/dev/null \
@@ -426,7 +459,16 @@ github_signin() {
     BOOTSTRAP_STEP="github-sign-in"
     SIGNIN_REACHED=1
     if gh auth status --hostname github.com >/dev/null 2>&1; then
-        info "already signed in to GitHub -- reusing that session"
+        local who
+        who="$(gh api user --jq .login </dev/null 2>/dev/null || true)"
+        [[ "$who" =~ ^[A-Za-z0-9-]+$ ]] || who=""
+        info "already signed in to GitHub${who:+ as $who} -- reusing that session."
+        if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && ! _release_not_on_key; then
+            # --no-revoke on a gh that revokes: this run did not make that sign-in.
+            local out="gh auth logout --hostname github.com"
+            if _gh_revokes_on_logout; then out="$out --no-revoke"; fi
+            info "(To use another account, sign this one out first with $out, then run this again.)"
+        fi
         SIGNIN_OK=1
     elif [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh auth status checked the token, and gh refuses to sign in while one
@@ -436,7 +478,10 @@ github_signin() {
         echo
         info "One-time GitHub sign-in: a one-time code and a URL appear below."
         info "Open the URL on any device (your phone works), enter the code, and"
-        info "authorize with the GitHub account that has access to $APP_SLUG."
+        info "authorize with the GitHub account that has access to $APP_SHOWN."
+        info "GitHub asks you to let \"GitHub CLI\" use your repositories: this computer uses that sign-in to"
+        info "download MoreBees and to get its own key (an admin's sign-in may add the key itself), and signs it"
+        info "out once the computer can update without it."
         info "Nothing else is asked here, and no browser opens on this computer."
         echo
         # gh asks questions only when its stdin and stdout are both terminals
@@ -449,7 +494,7 @@ github_signin() {
         # CanPrompt(); authflow's BrowseURL prints the URL when not interactive;
         # cli/oauth's DeviceFlow then waits in device.Wait, reading no stdin.
         GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web </dev/null \
-            || die "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read $APP_SLUG."
+            || die "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read $APP_SHOWN."
         DID_LOGIN=1
         SIGNIN_OK=1
         _log "signed in to GitHub with a device code"
@@ -461,12 +506,45 @@ github_signin() {
     # Fail early if the account (or the token from GH_TOKEN) cannot see the app repo.
     if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/$APP_SLUG.git" HEAD >/dev/null 2>&1; then
         if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
-            die "could not read $APP_SLUG with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository (use one that can: see GH_TOKEN in the README), or GitHub could not be reached (run this again later)."
+            die "could not read $APP_SHOWN with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository (use one that can: see GH_TOKEN in the README), or GitHub could not be reached (run this again later)."
         fi
-        die "could not read $APP_SLUG with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached (run this again later)."
+        _no_access_yet
+        if [[ "$APP_READABLE" == 1 ]]; then
+            die "could not read $APP_SHOWN with git, although GitHub says this account can read it (a network problem, or this computer's git settings): run this again."
+        fi
+        die "could not read $APP_SHOWN with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached (run this again later)."
     fi
     ACCESS_OK=1
-    ok "GitHub access to $APP_SLUG confirmed"
+    ok "GitHub access to $APP_SHOWN confirmed"
+}
+
+# _no_access_yet: GitHub answers a private repository that an account cannot read
+# with 404. Most often the account was invited and has not accepted yet, so say
+# so and stop; refuse signs out a sign-in this run made, which added no key. An
+# answer that the account can read it sets APP_READABLE; any other, a network
+# failure among them, returns for the message after it.
+_no_access_yet() {
+    local out who also=""
+    if out="$(gh api "repos/$APP_SLUG" --silent </dev/null 2>&1)"; then
+        APP_READABLE=1
+        return 0
+    fi
+    [[ "$out" == *"HTTP 404"* ]] || return 0
+    APP_ADMIN=no
+    NO_ACCESS=1
+    # A name of the person's own may name no repository at all.
+    [[ -z "${RSO_APP_REPO:-}" ]] || also=" (or RSO_APP_REPO names no such repository)"
+    who="$(gh api user --jq .login </dev/null 2>/dev/null || true)"
+    [[ "$who" =~ ^[A-Za-z0-9-]+$ ]] || who="This GitHub account"
+    _log "the app repository answered 404 to this run's account ($who): no access yet"
+    if [[ "$DID_LOGIN" == 1 ]]; then
+        refuse "$who cannot read $APP_SHOWN yet$also." \
+            "If a lab admin invited you, accept the invitation in the email GitHub sent you; if not, ask one to." \
+            "Then run the same command again. To use another GitHub account, run it again and sign in with that one."
+    fi
+    refuse "$who cannot read $APP_SHOWN yet$also." \
+        "If a lab admin invited you, accept the invitation in the email GitHub sent you; if not, ask one to," \
+        "then run the same command again. To use another GitHub account, sign this one out first (below)."
 }
 
 # _gh_git_config_file: the file that git config --global writes, and so gh auth
@@ -602,6 +680,15 @@ _keep_token() {
 # sign-in of the account at once, and GitHub then deletes every deploy key those
 # sign-ins added, on every computer: say so wherever that page could come to mind.
 _revoke_warning() {
+    # APP_ADMIN describes this run's account on the app repository, so it speaks
+    # for a stored sign-in only when no token is set. An account that cannot add
+    # deploy keys there holds none of the keys this bootstrap adds (keys it added
+    # to repositories of its own are its business): say calmly where to revoke.
+    if [[ "$APP_ADMIN" == no && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        info "(It can be revoked at https://github.com/settings/applications, under \"GitHub CLI\", which signs"
+        info "out all your gh sign-ins; no MoreBees deploy key depends on them.)"
+        return 0
+    fi
     warn "Revoking \"GitHub CLI\" at https://github.com/settings/applications revokes all your gh"
     warn "sign-ins at once, and deletes every deploy key they added (README of $KEY_REGISTRAR_REPO:"
     warn "\"Your GitHub sign-in\")."
@@ -615,7 +702,7 @@ _logout_advice() {
         _env_logout_advice "$1"
     elif ! _gh_revokes_on_logout; then
         warn "$1 gh auth logout --hostname github.com"
-        warn "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it on its own)"
+        warn "(this gh leaves its token valid on GitHub, unused, until GitHub revokes it after a year without use)"
         _revoke_warning
     elif _keep_token; then
         warn "$1 gh auth logout --hostname github.com --no-revoke"
@@ -711,7 +798,7 @@ _env_signout_stored() {
     fi
     info "signed out the GitHub session stored on this computer, without revoking it (this run did not create it)."
     if [[ "$revokes" == 0 ]]; then
-        info "This gh does not revoke its token when it signs out; GitHub revokes an unused one on its own."
+        info "This gh does not revoke its token when it signs out; GitHub revokes it after a year without use."
         _revoke_warning
     fi
     _log "signed out the sign-in stored beside GH_TOKEN, without revoking it"
@@ -740,6 +827,10 @@ sign_out() {
         revokes=1
         if _keep_token; then keep=1; fi
     fi
+    # A gh that does not revoke leaves the token valid, and the run then warns
+    # about revoking it, which matters only to an account that can add deploy
+    # keys: ask GitHub, while the sign-in is still here, whether this one can.
+    if [[ "$revokes" == 0 && -z "$APP_ADMIN" ]]; then _learn_app_admin; fi
     if [[ "$keep" == 1 ]]; then
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     elif ! gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 && [[ "$revokes" == 1 ]]; then
@@ -766,7 +857,7 @@ sign_out() {
     elif [[ "$revokes" == 1 && "$keep" == 0 ]]; then
         info "This version of gh also revoked the sign-in token on GitHub."
     else
-        info "The sign-in token stays valid on GitHub, unused, until GitHub revokes it on its own."
+        info "The sign-in token stays valid on GitHub, unused, until GitHub revokes it after a year without use."
         _revoke_warning
     fi
     if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
@@ -801,7 +892,7 @@ resolve_release_ref() {
                     "refs/tags/v$REF" >/dev/null 2>&1; then
                 die "RSO_GIT_REF=$REF does not exist -- did you mean v$REF? (release tags carry the v prefix)"
             fi
-            die "RSO_GIT_REF=$REF does not exist on $APP_SLUG (release tags look like vX.Y.Z)"
+            die "RSO_GIT_REF=$REF does not exist on $APP_SHOWN (release tags look like vX.Y.Z)"
         fi
     fi
     if [[ -z "$REF" ]]; then
@@ -810,11 +901,11 @@ resolve_release_ref() {
         # below could ever print.
         local raw
         raw="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags "https://github.com/$APP_SLUG.git" 'v*')" \
-            || die "could not list release tags on $APP_SLUG (network problem? try again)."
+            || die "could not list release tags on $APP_SHOWN (network problem? try again)."
         REF="$(printf '%s\n' "$raw" \
             | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
     fi
-    [[ -n "$REF" ]] || die "no stable release tag (vX.Y.Z) found on $APP_SLUG"
+    [[ -n "$REF" ]] || die "no stable release tag (vX.Y.Z) found on $APP_SHOWN"
     info "installing release: $REF"
 }
 
@@ -832,8 +923,8 @@ _checkout_back_on_https() {
     url="$(_origin_url "$APP_DIR")"
     [[ "$url" == "git@$DEPLOY_ALIAS:"* ]] || return 0
     if err="$(git -C "$APP_DIR" remote set-url origin "https://github.com/$APP_SLUG.git" 2>&1)"; then
-        info "the checkout fetched through the deploy key, as an earlier run may have left it before the key"
-        info "worked: it fetches over HTTPS again, and goes back to the key once the key works"
+        info "the setup copy in $APP_DIR downloads with your GitHub sign-in for now: an earlier"
+        info "run left it on this computer's key, and it goes back to the key once the key works."
         _log "origin of $APP_DIR set back to HTTPS before the fetch (it was $url)"
     else
         warn "could not point the checkout in $APP_DIR back at HTTPS; the fetch goes through the deploy key"
@@ -852,19 +943,19 @@ ensure_app_clone() {
         # --force: without it a tag moved upstream (mistag corrected at the
         # source) makes every rerun die here with a cryptic refusal.
         GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" fetch --tags --force origin \
-            || die "could not fetch from the app repository."
+            || die "could not download the release into $APP_DIR (network problem? run the same command again)."
         # Prefer the freshly fetched remote ref: `checkout --detach <branch>`
         # resolves the STALE local branch tip (fetch does not advance it), so
         # RSO_GIT_REF=main would silently install outdated code. Tags fall
         # through to the second form.
         GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" checkout --quiet --detach "origin/$REF" 2>/dev/null \
             || GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" checkout --quiet --detach "$REF" \
-            || die "could not check out $REF (dirty checkout? commit/stash first)."
+            || die "could not switch the setup copy in $APP_DIR to $REF: it has changes of its own, or an earlier run was cut off there. If you made no changes there, move it aside (mv $APP_DIR $APP_DIR.old) and run the same command again."
     else
         mkdir -p "$(dirname "$APP_DIR")"
-        info "cloning the app to $APP_DIR (~600 MB download, progress below)…"
+        info "downloading MoreBees to $APP_DIR (about 1 GB, progress below)…"
         GIT_TERMINAL_PROMPT=0 git clone --progress "https://github.com/$APP_SLUG.git" "$APP_DIR" \
-            || die "could not clone $APP_SLUG into $APP_DIR (network problem? try again)."
+            || die "could not download $APP_SHOWN into $APP_DIR (network problem? run the same command again)."
         # origin/<ref> first: a bare branch name here trips git's DWIM
         # local-branch creation, which is incompatible with --detach
         # ("fatal: '--detach' cannot be used with '-b/-B/--orphan'",
@@ -1006,7 +1097,7 @@ _key_steps() {
 # install retires the checkout): the run prints the command for ~/rso/current
 # instead. A check that fails on GitHub's host key gets a pointer to the README.
 _key_check() {
-    local line
+    local line admin_steps=0
     if [[ "$KEY_VF" != 1 ]]; then
         bash "$2" --repo "$1"
         return
@@ -1015,6 +1106,15 @@ _key_check() {
         case "$line" in
             "[deploy-key] then run again: "*) continue ;;
         esac
+        # The registrar added the key: the script's steps for an admin to add it,
+        # and the key it prints after them, do not apply.
+        if [[ "$REGISTRAR_REASON" == completed ]]; then
+            case "$line" in
+                "[deploy-key] A repository admin adds this public key"*) admin_steps=1; continue ;;
+                "[deploy-key]   https://github.com/"*"/settings/keys -> Add deploy key"*) continue ;;
+                ssh-*) if [[ "$admin_steps" == 1 ]]; then admin_steps=0; continue; fi ;;
+            esac
+        fi
         printf '%s\n' "$line" || true
         if [[ "$line" == *"Host key verification failed"* ]]; then
             warn "GitHub's SSH host key did not match the keys this bootstrap carries: see \"Host key"
@@ -1113,6 +1213,13 @@ _may_add_keys() {
     return 2
 }
 
+# _learn_app_admin: APP_ADMIN from _may_add_keys, left empty when unknown.
+_learn_app_admin() {
+    local rc=0
+    _may_add_keys || rc=$?
+    case "$rc" in 0) APP_ADMIN=yes ;; 1) APP_ADMIN=no ;; esac
+}
+
 # _check_key_read_only <public key file>: GitHub lists the deploy key this run's
 # sign-in just added as read-only, as gh adds it without --allow-write. When
 # GitHub lists it as able to write, the key goes again, since a computer's key
@@ -1133,7 +1240,7 @@ _check_key_read_only() {
             _log "could not confirm that the deploy key is read-only: GitHub's list of deploy keys did not answer, or did not show it"
             return 0 ;;
     esac
-    warn "GitHub lists the deploy key this run added as able to write to $APP_SLUG. A computer's"
+    warn "GitHub lists the deploy key this run added as able to write to $APP_SHOWN. A computer's"
     warn "key must be read-only, so this run removes it."
     # Either way the sign-in's token no longer holds a key to keep: revoking it
     # deletes a key it could not remove, as that key should go.
@@ -1176,7 +1283,7 @@ provision_deploy_key() {
     fi
 
     echo
-    info "provisioning the unattended-update deploy key…"
+    info "giving this computer its own read-only key for updates (a deploy key)…"
     KEY_STEPS_RAN=1
     if [[ "$ROLE" == standalone ]] && _key_steps "$setup"; then
         KEY_VF=1
@@ -1187,7 +1294,7 @@ provision_deploy_key() {
             return 0
         fi
         if [[ "$prep" == 2 ]]; then
-            warn "could not set up the deploy key (its key or its SSH host block): the deploy-key script"
+            warn "could not set up the deploy key (its key file, or its entry in ~/.ssh/config): the deploy-key script"
             warn "above says why. Once that is fixed, run the command below; if it then says GitHub refused"
             warn "the key, ask the key registrar by hand (\"Asking the key registrar by hand\" in the README"
             warn "of $KEY_REGISTRAR_REPO) or an admin:"
@@ -1228,23 +1335,24 @@ provision_deploy_key() {
     # No key that works from the registrar: an admin's own sign-in can add it.
     # gh's error, when it fails, tells a key that is in use already from a
     # sign-in that may not add keys.
-    local add_err="" admin=0 not_admin=0 write_removed=0
+    local add_err="" admin=0 not_admin=0 write_removed=0 unreachable=0
     if [[ -f "$pub" && "$KEY_VF" == 1 ]]; then
         # Ask first whether this sign-in may add keys, so that an account that may
         # not is told so, rather than trying an add whose refusal says less.
         _may_add_keys || admin=$?
+        case "$admin" in 0) APP_ADMIN=yes ;; 1) APP_ADMIN=no ;; esac
         if [[ "$admin" == 1 ]]; then
             not_admin=1
             _log "this run's sign-in has no admin rights on $APP_SLUG, so it does not add the key"
         fi
     fi
     if [[ -f "$pub" && "$not_admin" == 0 ]]; then
-        info "adding the key with your own sign-in instead (that needs admin rights on $APP_SLUG)…"
+        info "adding the key with your own sign-in instead (that needs admin rights on $APP_SHOWN)…"
         if add_err="$(gh repo deploy-key add "$pub" --repo "$APP_SLUG" \
                 --title "MoreBees $(hostname) read-only ($(date +%F))" 2>&1 >/dev/null)"; then
             # The key now hangs on this session's token: sign_out keeps the token.
             KEY_ADDED_BY_SESSION=1
-            ok "deploy key registered on $APP_SLUG with your sign-in"
+            ok "deploy key registered on $APP_SHOWN with your sign-in"
             [[ "$KEY_VF" != 1 ]] || _check_key_read_only "$pub" || write_removed=1
             if [[ "$write_removed" == 0 ]]; then
                 # Guard the verify pass: an unguarded failure here (key-propagation
@@ -1266,6 +1374,11 @@ provision_deploy_key() {
         # GitHub's own refusal (an HTTP 4xx: no admin rights, a key in use) means
         # the key was not added. Any other failure, a lost reply or a 5xx, may
         # have left a key on this session's token: sign_out keeps the token then.
+        # A connection that never opened (gh's "error connecting to" a host it could
+        # not look up, or "dial tcp" for one that did not answer) added nothing.
+        elif [[ "$add_err" == *"error connecting to"* || "$add_err" == *"dial tcp"* ]]; then
+            unreachable=1
+            _log "deploy-key add: GitHub could not be reached: $(printf '%s\n' "$add_err" | tail -n 1)"
         elif [[ "$add_err" != *"HTTP 4"[0-9][0-9]* ]]; then
             KEY_ADD_UNCERTAIN=1
             _log "deploy-key add failed without a refusal from GitHub: $(printf '%s\n' "$add_err" | tail -n 1)"
@@ -1274,24 +1387,24 @@ provision_deploy_key() {
 
     warn "could not register the deploy key automatically."
     if [[ "$not_admin" == 1 ]]; then
-        warn "Your GitHub account cannot add deploy keys to $APP_SLUG (that needs admin rights on it),"
-        warn "so this run did not try."
+        warn "Only the key registrar or an admin of $APP_SHOWN can add this key, so this run did not try"
+        warn "with your sign-in; nothing is wrong with your account."
     fi
     if [[ "$KEY_VF" == 1 && -f "$pub" ]]; then
         # The newer steps print the key only when a check fails, which not every
         # path here ran, and the lines below refer to it.
-        info "this computer's public key, for an admin of $APP_SLUG to add as a read-only deploy key:"
+        info "this computer's public key, for an admin of $APP_SHOWN to add as a read-only deploy key:"
         cat "$pub" || true
     fi
     if [[ "$KEY_ADD_UNCERTAIN" == 1 ]]; then
         warn "Adding it with your own sign-in failed without GitHub refusing it, so the key may be on"
-        warn "$APP_SLUG already, tied to your sign-in: if it is there, replace it with one the key"
+        warn "$APP_SHOWN already, tied to your sign-in: if it is there, replace it with one the key"
         warn "registrar adds (README of $KEY_REGISTRAR_REPO: \"Your GitHub sign-in\")."
     fi
     if [[ "$add_err" == *"already in use"* ]]; then
         # On the app repository already (the registrar's answer, or an earlier
         # run's) but not working from here, or on another repository or account.
-        warn "GitHub says this computer's key is already in use: on $APP_SLUG already, where it"
+        warn "GitHub says this computer's key is already in use: on $APP_SHOWN already, where it"
         warn "does not work from here (this network may block $(_ssh_words)), or on another"
         warn "repository or an account, and then it needs replacing: see \"A key that is in use"
         warn "elsewhere\" in the README of $KEY_REGISTRAR_REPO. Once the key works, re-run:"
@@ -1305,6 +1418,10 @@ provision_deploy_key() {
     elif [[ -n "$REGISTRAR_ISSUE" ]]; then
         warn "Once the key request above is answered, or a repository admin has added the"
         warn "public key printed above, re-run:"
+    elif [[ "$unreachable" == 1 ]]; then
+        warn "GitHub could not be reached, so the key was not added. Once it can be, ask the key registrar"
+        warn "by hand (\"Asking the key registrar by hand\" in the README of $KEY_REGISTRAR_REPO), or send"
+        warn "the public key printed above to a repository admin; then re-run:"
     else
         warn "Send the public key printed above to a repository admin, then re-run:"
     fi
@@ -1560,6 +1677,15 @@ _closing_update_line() {
     fi
     if [[ "$SSH_VERIFIED" == 1 && "$origin" == "git@$DEPLOY_ALIAS:"* ]]; then
         ok "Future updates arrive inside the app."
+        if [[ "$KEY_ADDED_BY_SESSION" == 1 ]]; then
+            if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+                warn "This computer's key was added with your own GitHub token, and goes when that token is deleted or expires."
+            else
+                warn "This computer's key was added with your own GitHub sign-in, and goes when that sign-in is revoked:"
+                warn "GitHub revokes it a year after its last use, about a year from now, since nothing here uses it."
+            fi
+            warn "Have the key registrar add the key instead (README of $KEY_REGISTRAR_REPO: \"Your GitHub sign-in\")."
+        fi
     elif [[ -z "$origin" ]]; then
         warn "There is no release folder at ~/rso/current, so updates do not arrive inside the app yet."
     elif [[ "$origin" != "git@$DEPLOY_ALIAS:"* ]]; then
@@ -1665,7 +1791,17 @@ run_end() {
             2) warn "$what is installed with problems; see $INSTALLER_LOG." ;;
             3) warn "Stopped before installing: see the installer's message above." ;;
             4) warn "The reinstall did not finish; the previous installation was put back. See $INSTALLER_LOG." ;;
-            129|130|143) warn "Interrupted. Run the same command again: it finishes or undoes what was started." ;;
+            129|130|143)
+                if [[ "$BECAME_PROVISIONED" == 1 ]]; then
+                    # Phase 70's cutover had run, so a run again finds MoreBees
+                    # installed: --only runs the phases after it.
+                    warn "Interrupted after the installer had set up ~/rso/current, so this Pi now counts as"
+                    warn "installed. To finish the install's last steps (75 the camera recorder, 80 the deploy"
+                    warn "key, 90 the hardware setup), run:"
+                    warn "    $(_install_line --only 75,80,90)"
+                else
+                    warn "Interrupted. Run the same command again: it finishes or undoes what was started."
+                fi ;;
             *) _installer_failed "$rc" ;;
         esac
     else
@@ -1988,7 +2124,7 @@ _nvme_go_on_or_stop() {
     if [[ "$NVME_CAN_ASK" != 1 ]]; then
         _log "NVMe power settings: not asked whether to go on without them ($NVME_NO_ASK); stopped"
         refuse "The bootstrap stops here rather than install without them, since $NVME_NO_ASK. Nothing was changed." \
-            "To go on without them, run the same command with --no-nvme-power-settings."
+            "To go on without them, run:" "    $(_install_line --no-nvme-power-settings)"
     fi
     printf '%b' "${YELLOW}[bootstrap]${NC} Go on without them? Nothing on the boot line changes. [y/N] " >&2 || true
     read -r ans || true
@@ -2002,7 +2138,8 @@ _nvme_go_on_or_stop() {
     esac
     _log "NVMe power settings: asked whether to go on without them; answer [$ans]: no"
     refuse "Stopped, as you answered. Nothing was changed." \
-        "To go on without them next time, without this question, run the same command with --no-nvme-power-settings."
+        "To go on without them next time, without this question, run:" \
+        "    $(_install_line --no-nvme-power-settings)"
 }
 
 # _nvme_conflict_words: each word of NVME_CONFLICT with the value that its
@@ -2501,23 +2638,27 @@ nvme_power_check() {
         reason="$want"
     elif [[ "$HAVE_TTY" != 1 ]]; then
         info "This Pi 5 starts from an NVMe drive (${model:-model unknown}) whose boot line lacks $NVME_MISSING."
-        info "There is no terminal to ask on, so the boot line was not changed. To add them, run again with --add-nvme-power-settings."
+        info "There is no terminal to ask on, so the boot line was not changed. To add them, run:"
+        info "    $(_install_line --add-nvme-power-settings)"
         _log "NVMe power settings: not asked (no terminal); not changed"
         return 0
     elif _args_have --non-interactive "$@"; then
         info "This Pi 5 starts from an NVMe drive (${model:-model unknown}) whose boot line lacks $NVME_MISSING."
-        info "With --non-interactive nothing is asked, so the boot line was not changed. To add them, run again with --add-nvme-power-settings."
+        info "With --non-interactive nothing is asked, so the boot line was not changed. To add them, run:"
+        info "    $(_install_line --add-nvme-power-settings)"
         _log "NVMe power settings: not asked (--non-interactive); not changed"
         return 0
     elif [[ "$INSTALLED" == 1 ]] && _morebees_in_use; then
         info "This Pi 5 starts from an NVMe drive (${model:-model unknown}) whose boot line lacks $NVME_MISSING."
-        info "MoreBees is in use, and the settings take effect only after a restart, so nothing was asked or changed. To add them once it is idle, run again with --add-nvme-power-settings."
+        info "MoreBees is in use, and the settings take effect only after a restart, so nothing was asked or changed. To add them once it is idle, run:"
+        info "    $(_install_line --add-nvme-power-settings)"
         _log "NVMe power settings: not asked (MoreBees in use: ${MB_IN_USE[*]}); not changed"
         return 0
     elif _nvme_ask "$model"; then
         reason="you answered yes"
     else
-        info "The boot line was not changed. To add the settings later, run again with --add-nvme-power-settings."
+        info "The boot line was not changed. To add the settings later, run:"
+        info "    $(_install_line --add-nvme-power-settings)"
         return 0
     fi
     # A change needs a restart: on an installed Pi, never while MoreBees runs.
@@ -3038,7 +3179,7 @@ signin_fallback() {
     # The Pi's own origin and deploy key did not answer: sign in as on a new
     # Pi. The deploy key is then provisioned again, before the hand-off.
     [[ "$SIGNIN_REACHED" == 1 ]] && return 0
-    warn "this Pi's deploy key could not reach $APP_SLUG; signing in to GitHub instead."
+    warn "this Pi's deploy key could not reach $APP_SHOWN; signing in to GitHub instead."
     if [[ "$INVENTORY_RUN" == 1 ]]; then
         # --inventory installs nothing, so not ensure_prereqs (apt-get): the
         # sign-in itself needs only git and gh (github_signin).
@@ -3108,7 +3249,7 @@ _ref_kind() {
         return 0
     fi
     _ls_remote 1 refs "refs/tags/$t" "refs/heads/$t" "refs/tags/v$t" \
-        || die "could not reach $APP_SLUG to look up the release $t (network problem? try again)."
+        || die "could not reach $APP_SHOWN to look up the release $t (network problem? try again)."
     if _ls_has "refs/tags/$t"; then
         REF_KIND=tag
     elif _ls_has "refs/heads/$t"; then
@@ -3384,7 +3525,7 @@ resolve_reinstall_target() {
             tag) ;;
             branch) refuse "$what is a branch: a reinstall installs release tags only. Nothing was changed." ;;
             missing_v) refuse "$what does not exist. Did you mean v$t? Nothing was changed." ;;
-            *) refuse "$what does not exist on $APP_SLUG (release tags look like vX.Y.Z). Nothing was changed." ;;
+            *) refuse "$what does not exist on $APP_SHOWN (release tags look like vX.Y.Z). Nothing was changed." ;;
         esac
         JOURNAL_T_REFUSED=0
         if [[ "$from" != RSO_GIT_REF ]]; then
@@ -3409,7 +3550,7 @@ resolve_reinstall_target() {
         info "reinstall target: $REF, the installed release (its installer can reinstall)"
         return 0
     fi
-    _fill_remote_tags 1 || die "could not list release tags on $APP_SLUG (network problem? try again)."
+    _fill_remote_tags 1 || die "could not list release tags on $APP_SHOWN (network problem? try again)."
     while IFS= read -r tag; do
         [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
         if [[ -n "$O" ]] && semver_cmp "$tag" "$O" && [[ "$SEMVER_CMP" != 1 ]]; then
@@ -3468,7 +3609,7 @@ prepare_build_clone() {
         else
             signin_fallback
             GIT_TERMINAL_PROMPT=0 git -C "$BUILD" fetch --quiet "https://github.com/$APP_SLUG.git" \
-                "refs/tags/$REF:refs/tags/$REF" || die "could not fetch $REF from $APP_SLUG."
+                "refs/tags/$REF:refs/tags/$REF" || die "could not fetch $REF from $APP_SHOWN."
             # A copy with no origin (no release, install folder or deploy key to
             # copy it from) gets the address it was fetched from, as a new Pi's
             # clone has: the key script switches origin, and stops without one.
@@ -3546,6 +3687,8 @@ _on_signal() {
     # Bash runs this once the foreground command has returned. The installer
     # reports an interruption itself (129, 130 or 143), and run_end says so.
     [[ "$IN_INSTALLER" == 1 ]] && return 0
+    # Before the installer (INSTALLER_LOG names its log once it starts).
+    [[ -n "$INSTALLER_LOG" ]] || warn "Interrupted. Run the same command again to carry on."
     exit "$1"
 }
 # _bootstrap_traps: the run's signal traps, set once in main and again after a
@@ -3559,8 +3702,9 @@ _bootstrap_traps() {
 # _early_end_advice: after a run that ended early, how to remove the sign-in
 # still on this box, unless the release fetches over HTTPS through it: then its
 # updates need it until the release points at the key. A sign-in that did not
-# read the app repository in this run (ACCESS_OK) may be one that cannot, and a
-# run again reuses it, so the run says so. One that GitHub did not accept at the
+# read the app repository in this run (ACCESS_OK), and that GitHub did not say
+# can read it (APP_READABLE: git alone failed), may be one that cannot, and a run
+# again reuses it, so the run says so. One that GitHub did not accept at the
 # sign-in step (SIGNIN_OK), revoked or out of reach, was not used: a run again
 # uses it if GitHub accepts it then, and signs in anew if not. Nothing printed
 # tells the two apart, so a release on HTTPS keeps it, which costs nothing if it
@@ -3582,8 +3726,13 @@ _early_end_advice() {
         fi
         return 0
     fi
-    if [[ "$ACCESS_OK" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
-        warn "This run could not confirm that the session can read $APP_SLUG."
+    if [[ "$ACCESS_OK" != 1 && "$APP_READABLE" != 1 && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+        if [[ "$NO_ACCESS" == 1 ]]; then
+            # GitHub answered: this account cannot read the app repository (_no_access_yet).
+            _logout_advice "Remove it with:"
+            return 0
+        fi
+        warn "This run could not confirm that the session can read $APP_SHOWN."
         if [[ "$DID_LOGIN" != 1 ]] && _release_not_on_key; then
             warn "The release in ~/rso/current fetches over HTTPS with it: keep it if GitHub could not be"
             warn "reached. If its account has no access, a run again reuses it and stops at the same check."
@@ -3594,7 +3743,11 @@ _early_end_advice() {
         return 0
     fi
     if ! _release_not_on_key; then
-        _logout_advice "Remove it with:"
+        if [[ -z "$INSTALLER_LOG" && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+            _logout_advice "A run again reuses this sign-in; if you stop here, remove it with:"
+        else
+            _logout_advice "Remove it with:"
+        fi
         return 0
     fi
     warn "The release in ~/rso/current fetches over HTTPS with that session."
@@ -3738,6 +3891,8 @@ _ensure_ssh_origin() {
 _recheck_key() {
     local setup="$CUR/scripts/setup_terminal_deploy_key.sh" out
     [[ "$KEY_VF" == 1 && "$SSH_VERIFIED" != 1 && "$CUR_NEW" == 1 && -f "$DEPLOY_KEY" ]] || return 0
+    # A key this run's own sign-in added is on GitHub already: no request to ask about.
+    [[ "$KEY_ADDED_BY_SESSION" == 1 ]] || _late_registrar_answer
     [[ "$REGISTRAR_REASON" == completed || "$KEY_ADDED_BY_SESSION" == 1 ]] || return 0
     if ! _release_not_on_key || ! _key_steps "$setup"; then
         return 0
@@ -3753,12 +3908,41 @@ _recheck_key() {
     _log "the deploy key still does not work after the installer: $(printf '%s\n' "$out" | grep -m1 -E 'refused|did not answer|failed' || true)"
 }
 
+# _late_registrar_answer: a key request the wait gave up on, or whose answer it
+# could not read, may have been answered during the installer: ask once more,
+# while this run's sign-in is still here, and say where it stands if still open.
+_late_registrar_answer() {
+    local num state
+    [[ -n "$REGISTRAR_ISSUE" && -z "$REGISTRAR_REASON" ]] || return 0
+    num="${REGISTRAR_ISSUE##*/}"
+    state="$(gh issue view "$num" --repo "$KEY_REGISTRAR_REPO" --json state --jq .state </dev/null 2>/dev/null || true)"
+    if [[ "$state" == CLOSED ]]; then
+        REGISTRAR_REASON="$(gh api "repos/$KEY_REGISTRAR_REPO/issues/$num" --jq .state_reason \
+            </dev/null 2>/dev/null || true)"
+        case "$REGISTRAR_REASON" in completed|not_planned) ;; *) REGISTRAR_REASON="" ;; esac
+        _log "key request answered during the installer (${REGISTRAR_REASON:-reason unknown})"
+        if [[ "$REGISTRAR_REASON" == completed ]]; then
+            info "the key registrar has since added this computer's key ($REGISTRAR_ISSUE): nothing more is"
+            info "needed from an admin."
+        elif [[ "$REGISTRAR_REASON" == not_planned ]]; then
+            warn "The key registrar did not confirm the key: its answer at $REGISTRAR_ISSUE says why."
+        fi
+    elif [[ "$state" == OPEN ]]; then
+        warn "Your key request is still open: $REGISTRAR_ISSUE"
+        _point_at_key_line "Once the key registrar answers it, point the release at the key with:"
+        warn "If it stays open, send this computer's public key (~/.ssh/rso_deploy_ed25519.pub) to a"
+        warn "repository admin."
+        _log "key request still open after the installer"
+    fi
+}
+
 new_install() {
     # A Terminal PC's re-run comes here too, with ~/rso/current already there:
     # only a release folder this run's installer makes, or points ~/rso/current
     # at, is this run's to change (finish_auth).
-    local cur_before cur_after
+    local cur_before cur_after installed_before=0
     cur_before="$(_release_dir)"
+    if [[ -e "$ROLE_FILE" && -d "$CUR/.git" ]]; then installed_before=1; fi
     # First: a stop for a restart must come before the sign-in and the clone.
     nvme_power_check "$@"
     ensure_prereqs
@@ -3785,6 +3969,11 @@ new_install() {
     run_installer "$@" || rc=$?
     cur_after="$(_release_dir)"
     if [[ -n "$cur_after" && "$cur_after" != "$cur_before" ]]; then CUR_NEW=1; fi
+    # read_installed_facts' rule: ~/rso/current and the role file phase 70's
+    # cutover writes. A run that made them both there leaves a Pi that the next
+    # run finds installed, so an interrupt after that needs --only (run_end).
+    # Either one alone before (a role file left without ~/rso/current) does not.
+    if [[ "$installed_before" == 0 && -e "$ROLE_FILE" && -d "$CUR/.git" ]]; then BECAME_PROVISIONED=1; fi
     # Only after an installer that finished, as run_end's closing check: an
     # interrupted run ends now.
     if [[ "$rc" == 0 || "$rc" == 2 ]]; then
