@@ -2725,18 +2725,26 @@ _installer_activity() {
 }
 
 # _runs_installer <args>: a process that runs the standalone installer: a shell
-# or sudo, with install_standalone.sh itself as one of its words. A command that
-# only names it (the maintenance stub's dialog, an editor, a pager) is not one.
+# (after sudo, its options and VAR=value words, if any) with install_standalone.sh
+# itself as one of its words. A command that only names it (the maintenance
+# stub's dialog, an editor or a pager, through sudo or not) is not one.
 _runs_installer() {
-    local first w
+    local w shell=0
     local -a words=()
     read -r -a words <<<"$1"
-    first="${words[0]:-}"
-    case "${first##*/}" in
-        bash | sh | dash | sudo) ;;
-        *) return 1 ;;
-    esac
+    [[ ${#words[@]} -gt 0 ]] || return 1
     for w in "${words[@]}"; do
+        if [[ "$shell" == 0 ]]; then
+            case "$w" in
+                -* | [A-Za-z_]*=*) continue ;;   # sudo's options, VAR=value (a value may hold a /)
+            esac
+            case "${w##*/}" in
+                bash | sh | dash) shell=1 ;;
+                sudo) ;;
+                *) return 1 ;;
+            esac
+            continue
+        fi
         case "$w" in
             install_standalone.sh | */install_standalone.sh) return 0 ;;
         esac

@@ -4047,10 +4047,21 @@ installed_sandbox v0.4.9 no
 {
     echo "  4242 zenity --warning --title=MoreBees --text=MoreBees is being reinstalled. or: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"
     echo "  4243 nano /home/pi/rso/current/installers/standalone/install_standalone.sh"
+    echo "  4244 sudo nano /home/pi/rso/current/installers/standalone/install_standalone.sh"
+    echo "  4245 sudo -u pi less /home/pi/rso/current/installers/standalone/install_standalone.sh"
 } > "$CUR_SB/ps.txt"
 run_bootstrap -- --standalone --only 40
-check "the stub's dialog and an editor naming install_standalone.sh are not installers: the --only run goes on" \
+check "the stub's dialog, and an editor or pager naming install_standalone.sh through sudo or not, are not installers: the --only run goes on" \
     eval 'rc_is 0 && event "installer ran" && out_hasnt "A MoreBees installer is running on this Pi"'
+done_sb
+installed_sandbox v0.4.9 no
+{
+    echo "   997 sudo -E PATH=/usr/sbin:/usr/bin RSO_GIT_REF=v0.5.2 bash /home/pi/.cache/morebees/build.Ab12/installers/standalone/install_standalone.sh"
+    echo "   998 /bin/bash /home/pi/.cache/morebees/build.Ab12/installers/standalone/install_standalone.sh --reinstall keep"
+} > "$CUR_SB/ps.txt"
+run_bootstrap -- --standalone --only 40
+check "sudo with options and VAR=value words before the shell, and a shell by its full path: both installers, both named" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "pid 997: sudo -E PATH=/usr/sbin:/usr/bin RSO_GIT_REF=v0.5.2" && out_has "pid 998: /bin/bash /home/pi/.cache/morebees/build.Ab12"'
 done_sb
 fresh_sandbox
 echo "999 sudo bash /home/pi/projects/RenAndStimPi/installers/standalone/install_standalone.sh" > "$CUR_SB/ps.txt"
