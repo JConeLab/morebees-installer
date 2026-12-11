@@ -181,6 +181,7 @@ REGISTRAR_ISSUE=""   # the key request this run opened with the key registrar, a
 REGISTRAR_REASON=""  # why that request closed: completed (the key is on the app repository), not_planned, or unknown
 KEY_ADD_UNCERTAIN=0  # this run's session tried to add the key and failed without a refusal from GitHub (it may exist)
 SIGNED_OUT=0
+STORED_BESIDE_TOKEN=0  # sign_out found a sign-in stored here beside a token in GH_TOKEN or GITHUB_TOKEN
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
 APP_DIR=""           # the checkout this run cloned or synced (new installs only)
@@ -633,6 +634,7 @@ sign_out() {
         # one, which goes too, without revoking it (F34), with the reason that a
         # sign-out without a token gives.
         if _stored_signin; then
+            STORED_BESIDE_TOKEN=1
             if [[ "$SSH_VERIFIED" == 1 ]] && _fetches_through_key; then
                 info "this computer updates with its own deploy key, so this run signs out the GitHub session stored here."
             fi
@@ -3153,8 +3155,11 @@ _bootstrap_changes_note() {
     esac
     [[ -z "$tools" ]] || done+=("installed $tools")
     # Whether a sign-out removed the sign-in: gh's configuration says, with no
-    # network (_stored_signin); SIGNED_OUT only says one was tried.
-    if [[ "$SIGNED_OUT" == 1 ]] && command -v gh >/dev/null 2>&1 && ! _stored_signin; then
+    # network (_stored_signin); SIGNED_OUT only says one was tried. With a token
+    # in GH_TOKEN or GITHUB_TOKEN, a sign-out removes only a sign-in stored
+    # beside it (STORED_BESIDE_TOKEN): with none stored, nothing was removed.
+    if [[ "$SIGNED_OUT" == 1 ]] && command -v gh >/dev/null 2>&1 && ! _stored_signin \
+            && { [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] || [[ "$STORED_BESIDE_TOKEN" == 1 ]]; }; then
         gone=1
     fi
     if [[ "$DID_LOGIN" == 1 && "$gone" == 1 ]]; then

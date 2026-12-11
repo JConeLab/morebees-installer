@@ -4240,13 +4240,25 @@ run_bootstrap -- --standalone --reinstall keep --non-interactive
 check "a reinstall whose deploy key works: just before the hand-off, the bootstrap says it changed nothing" \
     eval 'rc_is 0 && event "installer ran" && out_before "before this hand-off, the bootstrap changed nothing on this Pi." "handing off to the MoreBees v0.5.0 installer"'
 done_sb
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token -- --standalone
+check "a token from GH_TOKEN and no sign-in stored here: the note claims no sign-out, since there was none to remove" \
+    eval 'rc_is 0 && out_has "before this hand-off, the bootstrap itself: cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)." && out_hasnt "signed out the GitHub sign-in that was already on this computer"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_REVOKES=1 -- --standalone
+check "... and with a sign-in stored beside the token, which the run signs out: the note names it" \
+    eval 'rc_is 0 && test ! -e "$CUR_SB/gh_session" && out_has "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer; cloned or updated ~/projects/RenAndStimPi; ran this Pi'"'"'s deploy-key steps (the key works)."'
+done_sb
 # shellcheck disable=SC2034,SC2329  # read and called by the function loaded with eval
 if (
     # The note itself, each branch, loaded alone as section 19 loads semver_cmp.
     eval "$(sed -n '/^_bootstrap_changes_note() {/,/^}/p' "$SCRIPT")"
     info() { echo "$*"; }
     gh() { :; }
-    stored=0
+    stored=0 STORED_BESIDE_TOKEN=0
     _stored_signin() { [ "$stored" = 1 ]; }
     HOME=/home/pi
     ok=1
@@ -4261,6 +4273,12 @@ if (
     want "before this hand-off, the bootstrap itself: signed in to GitHub."
     DID_LOGIN=0 SIGNED_OUT=0
     want "before this hand-off, the bootstrap changed nothing on this Pi."
+    # A token in GH_TOKEN: a sign-out removes only a sign-in stored beside it.
+    GH_TOKEN=test-token SIGNED_OUT=1
+    want "before this hand-off, the bootstrap changed nothing on this Pi."
+    STORED_BESIDE_TOKEN=1
+    want "before this hand-off, the bootstrap itself: signed out the GitHub sign-in that was already on this computer."
+    unset GH_TOKEN
     [ "$ok" = 1 ]
 ); then
     echo "  ok  - the note before a hand-off, each of its branches"; PASS=$((PASS + 1))
