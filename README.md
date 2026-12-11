@@ -65,7 +65,10 @@ The application repository is **private**. On a new computer the bootstrap:
 4. **Signs you out again** as soon as the computer can use its own deploy key:
    for the standalone role (a Raspberry Pi) before the installer starts, for the
    terminal role after the lab wizard has finished (the wizard may still need
-   your sign-in).
+   your sign-in). A Terminal PC's release that was already in `~/rso/current`
+   and fetches over HTTPS is left as it is, and so is the sign-in its updates
+   use: the bootstrap says so, and prints the command that points that release
+   at the key.
 5. **Hands off to the installer for this computer**, which asks for sudo and only
    for what it needs. At the end the bootstrap says plainly how the install
    ended.
@@ -309,7 +312,7 @@ Environment variables (put them before `bash` in the install line, or before
 |---|---|---|
 | `RSO_APP_REPO` | app repository slug | `JConeLab/RenAndStimPi` |
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
-| `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository. A classic token needs the scopes `repo` and `read:org` (without `read:org`, gh before 2.40, including Raspberry Pi OS Bookworm's 2.23, calls it not signed in); a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write* | none (browser device flow) |
+| `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository. A classic token needs the scopes `repo` and `read:org` (without `read:org`, gh before 2.40, including Raspberry Pi OS Bookworm's 2.23, calls it not signed in); a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write*. The bootstrap stores nothing of it; a sign-in already stored on the computer is treated as a reused one (see [Your GitHub sign-in](#your-github-sign-in)) | none (browser device flow) |
 | `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b); passed to the installer on `sudo`'s command line | unset |
 | `RSO_KEY_REGISTRAR` | `0` (or `false`, `no`, `off`) never asks the key registrar: an admin's sign-in adds the key itself, and anyone else gets the public key printed for an admin to add | `1` |
 | `RSO_KEY_REGISTRAR_REPO` | the repository (owner/name) the key request goes to, for testing the registrar in a copy of this repository | `JConeLab/morebees-installer` |
@@ -332,9 +335,22 @@ stops before the installer runs, and says what it means:
 The closing line "Future updates arrive inside the app" appears only when it is
 true: the deploy key reached GitHub during the run, and the app runs from
 `~/rso/current`, which fetches through that key. Otherwise the closing lines say
-which, and give the command that sets the key up for `~/rso/current`. The
-installers remove `~/projects/RenAndStimPi` once the release works, so the
-command never names it.
+which, and give a command for `~/rso/current`: the one that points the release
+at the key when the key works, or when the run has already said to point it once
+the key works, and otherwise the one that sets the key up. A run gives the first
+one only once, so a computer whose sign-in stays gets it with that message,
+before the closing lines. Both change nothing until GitHub accepts the key, with
+one exception: the set-up command for a release older than MoreBees v0.5.1,
+whose script has no `--verify-first` and points the release at the key before it
+checks the key (see the troubleshooting entry for "registered ..., but it does
+not work from here yet"). The installers remove `~/projects/RenAndStimPi` once
+the release works, so the commands never name it.
+
+When the installer on a Pi ends with 3 or 4 after the bootstrap signed in, and
+the deploy key does not work, the run ends with the set-up command for the
+release still in `~/rso/current`, unless it has already given the command that
+points that release at the key. A command given earlier for after a reinstall
+can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
 
 ## Logs
 
@@ -354,8 +370,9 @@ command never names it.
 
 - **What it is for.** The app repository is private. The sign-in lets this
   computer clone it and get its own read-only deploy key added to the
-  repository. Once the key works, the computer updates with the key alone, and
-  the bootstrap signs you out.
+  repository. Once the key works and the release the computer runs fetches
+  through it, the computer updates with the key alone, and the bootstrap signs
+  you out.
 - **Who adds the key.** Only an admin of the app repository can add a deploy
   key, so the bootstrap asks the **MoreBees key registrar**, whoever you are: it
   opens an issue in this repository titled `deploy key: <computer name>`, with
@@ -407,12 +424,22 @@ command never names it.
   *Deploy keys*, then asks the registrar for the computer's key by hand
   ([Troubleshooting](#troubleshooting)). Keys added by older bootstraps, before
   the registrar, were all added with admins' sign-ins.
-- When the deploy key does not work yet, a sign-in, this run's or one it reused,
-  stays only if the release the computer runs fetches over HTTPS (one without
-  the deploy-key script, for example), because its updates use it; the
-  bootstrap says so and prints how to sign out later. A computer that fetches
-  through its deploy key gets nothing from a sign-in, so the bootstrap signs it
-  out either way, after the installer.
+- A sign-in, this run's or one it reused, stays only if the release the
+  computer runs fetches over HTTPS, because its updates use it: a release
+  without the deploy-key script, for example, or a Terminal PC's release that
+  was already in `~/rso/current`, which the bootstrap leaves as it is (a release
+  folder that a new install made is pointed at the key once the key works).
+  While `~/rso/current` holds no release, the same holds for the checkout when
+  the computer has no deploy key: it fetches over HTTPS with the sign-in. The
+  bootstrap says why the sign-in stays, prints the command that points the
+  release at the key when the computer has one (it changes nothing until GitHub
+  accepts the key), then how to sign out. A computer whose release fetches
+  through its deploy key, or that has no release or checkout left, gets nothing
+  from a sign-in, so the bootstrap signs it out, at the latest after the
+  installer, even while the key does not work yet. With a token from
+  `GH_TOKEN`, a sign-in already stored on the computer follows the same rule as
+  a reused one: it is signed out without revoking it, or it stays, and the
+  bootstrap prints how to sign it out later.
 
 ## Security notes
 
@@ -460,9 +487,33 @@ command never names it.
 
 ## Troubleshooting
 
-- **"this GitHub account cannot access ..."**: your account lacks read access to
-  the private app repository; ask an admin to invite you. The session that was
-  used stays signed in, and the bootstrap prints how to remove it.
+- **"could not read ... with this GitHub account"**: the account cannot read the
+  private app repository, or GitHub could not be reached. For the first, ask an
+  admin to invite the account; for the second, run the command again once GitHub
+  can be reached.
+  - **"could not read ... with the token from GH_TOKEN or GITHUB_TOKEN"**: the
+    token is what was checked, and nothing of it is stored here. Run again with a
+    token that can read the app repository (see `GH_TOKEN` above), or once GitHub
+    can be reached. A sign-in stored beside it was not checked; the bootstrap
+    says what to do with it.
+  - Otherwise the session that was used stays signed in, and a run again reuses
+    it: to run with another account, remove it first with the command the
+    bootstrap prints. Where the release in `~/rso/current` fetches over HTTPS with
+    a session that was there before the run, the bootstrap says to keep it if only
+    the network was at fault, since the release's updates use it.
+- **"the GitHub sign-in did not finish, or GitHub could not be reached"**: the
+  one-time code was not entered in time or was declined, or GitHub could not be
+  reached. Run the command again, and sign in with an account that can read the
+  app repository. A session stored on the computer before the run, which GitHub
+  rejected or could not check, was not used: where the release in
+  `~/rso/current` fetches over HTTPS with it, it stays, since that costs nothing
+  if it was revoked; otherwise the bootstrap prints how to remove it. A run again
+  uses it if GitHub accepts it then, and signs in anew if not.
+  - **"GitHub did not accept the token from GH_TOKEN or GITHUB_TOKEN, or could not
+    be reached"**: with a token set, the token is what was checked, and the
+    bootstrap offers no sign-in, since gh refuses one while a token is set. Check
+    the token (a classic token needs `repo` and `read:org`; see `GH_TOKEN`
+    above), or run the command again once GitHub can be reached.
 - **"could not register the deploy key automatically"**: neither the key
   registrar nor your own sign-in (adding deploy keys needs admin rights) added
   the key. When adding it with your own sign-in failed without GitHub refusing
@@ -482,7 +533,15 @@ command never names it.
   network blocks outbound SSH on port 22; MoreBees v0.5.1 and later, on a
   standalone Pi, also try port 443 when they check for updates. Run the printed
   command later, or from a network that allows SSH to GitHub: it checks the key
-  again and asks for nothing.
+  again and opens no new key request. If it prints the public key with GitHub's
+  steps for adding it, skip those: the key is there. From MoreBees v0.5.1 the
+  command ends in `--verify-first`: the release's script then checks the key
+  first, also over GitHub's SSH on port 443 where port 22 is blocked, and
+  changes nothing until GitHub accepts it. An older release's script points the
+  release at the key before it checks it, so a release that fetched over HTTPS
+  stops updating if the check then fails. For such a release, run it only where
+  SSH to GitHub works, or put the release back with
+  `git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git`.
 - **Asking the key registrar by hand**: open an issue in this repository, signed
   in as an account that can read the app repository (on the website, or with
   `gh issue create`), titled `deploy key: <the computer's name>` (1 to 63
@@ -490,7 +549,9 @@ command never names it.
   unanswered), with the computer's public key as the only line of its body:
   `cat ~/.ssh/rso_deploy_ed25519.pub` on that computer prints it. When the issue
   closes with "Registered", run on the computer
-  `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current`.
+  `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current --verify-first`
+  (from MoreBees v0.5.1; on an older release leave out `--verify-first`, and see
+  the entry above for a release that fetches over HTTPS).
 - **A private key pasted into a request by mistake** (the file without `.pub`):
   it is public at once, in the issue and in its run's log, so treat it as lost.
   Give the computer a new key (below), and have an admin of the app repository
@@ -505,9 +566,14 @@ command never names it.
   one is on another repository or an account. Give the computer a new key: on
   it, run
   `mv ~/.ssh/rso_deploy_ed25519 ~/.ssh/rso_deploy_ed25519.in-use && mv ~/.ssh/rso_deploy_ed25519.pub ~/.ssh/rso_deploy_ed25519.pub.in-use`,
-  then `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current`,
+  then `bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current --verify-first`,
   which makes a new key and prints it, and ask the registrar by hand (above) or
-  an admin to add it.
+  an admin to add it. `--verify-first` (from MoreBees v0.5.1) leaves the
+  release's origin as it is until GitHub accepts the new key. An older release's
+  script refuses `--verify-first`, so leave it out there; that script points the
+  release at the new key at once, so a release that fetched over HTTPS stops
+  updating until the key is added: put it back with the command in the
+  "registered ..." entry above.
 - **"MoreBees is in use"**: an `--only` run of phase 20, 70, 75 or 90, or on a
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let

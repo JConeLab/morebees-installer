@@ -51,7 +51,18 @@ before()    {  # before <first> <second>: both events happened, in this order
     a="$(line_of "$CUR_SB/events.log" "$1")"; b="$(line_of "$CUR_SB/events.log" "$2")"
     [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
 }
+before_out() {  # before_out <first> <second>: both texts are in the output, in this order
+    local a b
+    a="$(line_of "$CUR_SB/out.txt" "$1")"; b="$(line_of "$CUR_SB/out.txt" "$2")"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
 done_sb() { chmod -R u+w "$CUR_SB" 2>/dev/null; rm -rf "$CUR_SB"; CUR_SB=""; }
+pasted_parses() {  # pasted_parses <text>: the first output line with <text>, pasted from its indented command on, parses as shell
+    local line
+    line="$(grep -F -- "$1" "$CUR_SB/out.txt" | head -n 1)"
+    case "$line" in *"    bash "*) ;; *) return 1 ;; esac
+    bash -n -c "bash ${line#*    bash }" 2>/dev/null
+}
 
 # git as the harness uses it: the sandbox's HOME (its url.insteadOf rules), and
 # an author for the stand-in repository's commits.
@@ -67,12 +78,41 @@ sgit() {
 cat > "$TEMPLATES/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh stand-in. Its session is the file $STUB_DIR/gh_session.
+# gh before 2.17 keeps its sign-in as an oauth_token under the host's entry in
+# hosts.yml, in gh's configuration folder, which the bootstrap reads on such a
+# gh: keep one in step with the session file. STUB_GH_HOSTS_FIXED=1 leaves the
+# file as the test wrote it.
+sync_hosts() {
+    if [ -n "${GH_CONFIG_DIR:-}" ]; then d="$GH_CONFIG_DIR"
+    elif [ -n "${XDG_CONFIG_HOME:-}" ]; then d="$XDG_CONFIG_HOME/gh"
+    else d="$HOME/.config/gh"; fi
+    [ "${STUB_GH_HOSTS_FIXED:-0}" = 0 ] || return 0
+    if [ -f "$STUB_DIR/gh_session" ]; then
+        mkdir -p "$d" && printf 'github.com:\n    oauth_token: stand-in-token\n    user: tester\n    git_protocol: https\n' > "$d/hosts.yml"
+    else
+        rm -f "$d/hosts.yml"
+    fi
+}
+sync_hosts
 case " $* " in
     *" --help "*)
         # Help is read, not run: logged as gh-help, so it never counts as the
         # command itself. STUB_GH_REVOKES=1 is a gh from 2.106.0 on, whose
         # logout revokes the token unless given --no-revoke.
         echo "gh-help $*" >> "$STUB_DIR/events.log"
+        if [ "$*" = "auth --help" ]; then
+            # STUB_GH_NO_AUTH_TOKEN=1 is a gh before 2.17 (Ubuntu 22.04's apt gh,
+            # 2.4.0), which has no auth token.
+            echo "AVAILABLE COMMANDS"
+            echo "  login:         Log in to a GitHub account"
+            echo "  logout:        Log out of a GitHub account"
+            echo "  refresh:       Refresh stored authentication credentials"
+            echo "  setup-git:     Setup git with GitHub CLI"
+            echo "  status:        Display active account and authentication state on each known GitHub host"
+            if [ "${STUB_GH_NO_AUTH_TOKEN:-0}" = 0 ]; then
+                echo "  token:         Print the authentication token gh uses for a hostname and account"
+            fi
+        fi
         if [ "$1 ${2:-}" = "auth logout" ]; then
             echo "Remove authentication for a GitHub account."
             echo "  -h, --hostname string   The hostname of the GitHub instance to log out of"
@@ -84,17 +124,49 @@ case " $* " in
 esac
 echo "gh $*" >> "$STUB_DIR/events.log"
 case "$1 ${2:-}" in
-    "auth status") [ -f "$STUB_DIR/gh_session" ] ;;
+    "auth status")
+        # A token in GH_TOKEN or GITHUB_TOKEN signs gh in, as with the real gh;
+        # otherwise the session file does. The real command checks the token with
+        # GitHub: STUB_GH_STATUS_OFFLINE_AFTER=<n> makes every call after the n-th
+        # fail, as when GitHub cannot be reached from then on.
+        if [ -n "${STUB_GH_STATUS_OFFLINE_AFTER:-}" ]; then
+            n=$(( $(cat "$STUB_DIR/gh_status_calls" 2>/dev/null || echo 0) + 1 ))
+            echo "$n" > "$STUB_DIR/gh_status_calls"
+            [ "$n" -le "$STUB_GH_STATUS_OFFLINE_AFTER" ] || exit 1
+        fi
+        [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || exit 0
+        # STUB_GH_SESSION_REVOKED=1: GitHub rejects the stored token (revoked).
+        [ "${STUB_GH_SESSION_REVOKED:-0}" = 0 ] || exit 1
+        [ -f "$STUB_DIR/gh_session" ] ;;
+    "auth token")
+        # Reads gh's own configuration only, so GitHub being unreachable does not
+        # matter; prints the token, which the bootstrap discards.
+        if [ "${STUB_GH_NO_AUTH_TOKEN:-0}" = 1 ]; then
+            echo "unknown command \"token\" for \"gh auth\"" >&2; exit 1
+        fi
+        if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || [ -f "$STUB_DIR/gh_session" ]; then
+            echo "stand-in-token"; exit 0
+        fi
+        echo "no oauth token" >&2; exit 1 ;;
     "auth login")
         if [ -c /dev/stdin ] && [ ! -t 0 ]; then echo devnull; else echo other; fi \
             > "$STUB_DIR/gh_login_stdin"
         echo "${GH_PROMPT_DISABLED:-unset}" > "$STUB_DIR/gh_prompt_disabled"
         echo "! First copy your one-time code: TEST-CODE" >&2
         echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
+        if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+            # The real gh refuses to sign in while a token is set.
+            echo "The value of the GH_TOKEN environment variable is being used for authentication." >&2
+            echo "To have GitHub CLI store credentials instead, first clear the value from the environment." >&2
+            exit 1
+        fi
         [ "${STUB_GH_LOGIN_RC:-0}" = 0 ] || exit "$STUB_GH_LOGIN_RC"
-        touch "$STUB_DIR/gh_session"
-        # Signed in: the app's https URL now reaches the sandbox remote.
-        if [ -d "$STUB_DIR/remote.git" ]; then ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/https.git"; fi
+        touch "$STUB_DIR/gh_session"; sync_hosts
+        # Signed in: the app's https URL now reaches the sandbox remote, unless
+        # STUB_GH_LOGIN_NO_ACCESS=1, an account that cannot read the app repository.
+        if [ -d "$STUB_DIR/remote.git" ] && [ "${STUB_GH_LOGIN_NO_ACCESS:-0}" = 0 ]; then
+            ln -sfn "$STUB_DIR/remote.git" "$STUB_DIR/https.git"
+        fi
         exit 0 ;;
     "auth setup-git")
         for h in github.com gist.github.com; do
@@ -103,6 +175,13 @@ case "$1 ${2:-}" in
         done
         exit 0 ;;
     "auth logout")
+        # gh refuses to sign out while a token is in GH_TOKEN or GITHUB_TOKEN.
+        if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+            echo "The value of the GH_TOKEN environment variable is being used for authentication." >&2
+            exit 1
+        fi
+        # STUB_GH_LOGOUT_KEEPS=1: a logout that reports success but leaves the session.
+        [ "${STUB_GH_LOGOUT_KEEPS:-0}" = 0 ] || exit 0
         # STUB_GH_REVOKE_FAILS=1: a revoking logout whose revocation fails, which
         # keeps the session and exits 1, as gh 2.106.0 does.
         case " $* " in
@@ -111,7 +190,7 @@ case "$1 ${2:-}" in
                    echo "failed to revoke GitHub CLI OAuth token" >&2; exit 1
                fi ;;
         esac
-        rm -f "$STUB_DIR/gh_session"; exit 0 ;;
+        rm -f "$STUB_DIR/gh_session"; sync_hosts; exit 0 ;;
     "repo deploy-key")
         # Registered: the deploy-key URL now reaches the sandbox remote. A
         # refusal prints STUB_GH_DEPLOYKEY_ERR (a non-admin's 404 by default).
@@ -425,6 +504,17 @@ EOF
 
 cat > "$TEMPLATES/gitwrap" <<'EOF'
 #!/usr/bin/env bash
+# STUB_SET_URL_FAILS=1: switching ~/rso/current's origin fails, as for a release
+# folder this account cannot write to.
+if [ "${STUB_SET_URL_FAILS:-0}" = 1 ]; then
+    case " $* " in
+        *"/rso/current remote set-url origin "*)
+            # What git prints when it cannot write .git/config (git 2.39).
+            echo "error: could not lock config file .git/config: Permission denied" >&2
+            echo "fatal: could not set 'remote.origin.url' to '$6'" >&2
+            exit 128 ;;
+    esac
+fi
 exec "$STUB_REAL_GIT" "$@"
 EOF
 
@@ -520,6 +610,25 @@ cat > "$TEMPLATES/wizard" <<'EOF'
     for a in "$@"; do echo "arg=$a"; done
 } > "$STUB_DIR/installer_call.txt"
 echo "wizard ran" >> "$STUB_DIR/events.log"
+if [ "${STUB_MAKE_LAYOUT:-0}" = 1 ] && ! { [ -L "$HOME/rso/current" ] && [ -d "$HOME/rso/current/" ]; }; then
+    # What the wizard's layout step leaves behind (scripts/setup_rso_layout.sh),
+    # which does nothing when ~/rso/current already resolves to a folder:
+    # ~/rso/current pointing at a new release folder with the checkout's origin,
+    # or STUB_LAYOUT_ORIGIN, as when the wizard re-cloned the checkout over HTTPS.
+    src="$(cd "$(dirname "$0")/../.." && pwd)"
+    rel="$HOME/rso/releases/@TAG@"
+    mkdir -p "$rel/scripts"
+    cp "$src/scripts/setup_terminal_deploy_key.sh" "$rel/scripts/"
+    git -C "$rel" init -q
+    git -C "$rel" remote add origin \
+        "${STUB_LAYOUT_ORIGIN:-$(git -C "$src" config --get remote.origin.url)}"
+    ln -sfn "$rel" "$HOME/rso/current"
+fi
+if [ "${STUB_WIZARD_REMOVES_CHECKOUT:-0}" = 1 ]; then
+    # As a re-clone that removed the checkout and then failed
+    # (rso_terminal_installer/modules/30-project_management.sh).
+    rm -rf "$(cd "$(dirname "$0")/../.." && pwd)"
+fi
 exit "${STUB_INSTALLER_RC:-0}"
 EOF
 
@@ -542,6 +651,34 @@ if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rs
 # STUB_KEY_VERIFY_FAILS=1: the check never passes, as on a network that blocks ssh.
 [ "${STUB_KEY_VERIFY_FAILS:-0}" = 0 ] || exit 1
 GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "git@github-rso:JConeLab/RenAndStimPi.git" HEAD >/dev/null 2>&1
+EOF
+
+# The same script from v0.5.1 on, which also takes --verify-first: it checks the
+# key first, and switches origin only once the key answers.
+cat > "$TEMPLATES/deploykey_vf" <<'EOF'
+#!/usr/bin/env bash
+REPO="$HOME/projects/RenAndStimPi"; VF=0
+while [ $# -gt 0 ]; do
+    case "$1" in --repo) REPO="$2"; shift ;; --verify-first) VF=1 ;; esac
+    shift
+done
+echo "deploy-key setup --repo $REPO" >> "$STUB_DIR/events.log"
+mkdir -p "$HOME/.ssh"
+if [ ! -f "$HOME/.ssh/rso_deploy_ed25519" ]; then
+    : > "$HOME/.ssh/rso_deploy_ed25519"
+    echo "ssh-ed25519 AAAA stand-in" > "$HOME/.ssh/rso_deploy_ed25519.pub"
+fi
+answers() {
+    [ "${STUB_KEY_VERIFY_FAILS:-0}" = 0 ] || return 1
+    GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "git@github-rso:JConeLab/RenAndStimPi.git" HEAD >/dev/null 2>&1
+}
+if [ "$VF" = 1 ]; then
+    answers || { echo "[deploy-key] origin left as it was"; exit 1; }
+    if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
+    exit 0
+fi
+if [ -d "$REPO/.git" ]; then git -C "$REPO" remote set-url origin "git@github-rso:JConeLab/RenAndStimPi.git"; fi
+answers
 EOF
 
 # --- Sandboxes ------------------------------------------------------------------
@@ -586,7 +723,10 @@ add_release() {  # add_release <tag> <its installer can reinstall: yes|no> [<--h
     sed -e "s/@TAG@/$tag/g" -e "s/@CAN@/$can/g" -e "s|@HELP@|$help|g" "$TEMPLATES/installer" \
         > "$src/installers/standalone/install_standalone.sh"
     sed -e "s/@TAG@/$tag/g" "$TEMPLATES/wizard" > "$src/rso_core/tools/rso_deploy_wizard.sh"
-    cp "$TEMPLATES/deploykey" "$src/scripts/setup_terminal_deploy_key.sh"
+    case "$tag" in   # the key script takes --verify-first from v0.5.1 on
+        v0.4.*|v0.5.0*) cp "$TEMPLATES/deploykey" "$src/scripts/setup_terminal_deploy_key.sh" ;;
+        *) cp "$TEMPLATES/deploykey_vf" "$src/scripts/setup_terminal_deploy_key.sh" ;;
+    esac
     echo "$tag" > "$src/VERSION"
     sgit -C "$src" add -A
     sgit -C "$src" commit -q -m "release $tag"
@@ -822,7 +962,8 @@ echo "5. the EXIT trap is armed before the sign-in"
 new_sandbox stub
 touch "$CUR_SB/gh_session"
 run_bootstrap STUB_GIT_NO_ACCESS=1 -- --standalone
-check "an account without access stops the run" eval 'out_has "cannot access" && rc_is 1'
+check "an account without access stops the run, naming both causes" \
+    eval 'out_has "could not read JConeLab/RenAndStimPi with this GitHub account: it lacks read access (ask an admin for it), or GitHub could not be reached" && rc_is 1'
 check "the session left behind is reported" out_has "your GitHub session is still signed in"
 check "the log path is printed" out_has "Bootstrap log:"
 done_sb
@@ -831,6 +972,8 @@ echo "6. a failed sign-in is logged"
 new_sandbox stub
 run_bootstrap STUB_GH_LOGIN_RC=1 -- --standalone
 check "exit 1 with a failure report" eval 'rc_is 1 && out_has "bootstrap failure report"'
+check "the message names both causes, and which account to sign in with" \
+    out_has "the GitHub sign-in did not finish, or GitHub could not be reached: run this again, and sign in with an account that can read JConeLab/RenAndStimPi."
 check "the report names the bootstrap log" out_has "bootstrap log: $CUR_SB/home/.local/state/morebees/bootstrap-"
 done_sb
 
@@ -858,7 +1001,7 @@ done_sb
 
 echo "7b. a token from GH_TOKEN is not reported as signed out"
 fresh_sandbox
-touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token -- --standalone
 check "exit 0" rc_is 0
 check "gh auth logout is not run against an environment token" no_event "gh auth logout"
@@ -896,12 +1039,14 @@ done_sb
 fresh_sandbox
 run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "key not verified: the session does not stay (the Pi fetches through its key), no update promise" \
-    eval 'out_has "so the session does not stay." && out_hasnt "keeping your GitHub session" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && out_hasnt "keeping your GitHub session" && out_hasnt "Future updates arrive inside the app."'
 check "key not verified: signed out after the installer, not before" before "installer ran" "gh auth logout"
 check "key not verified: no claim that it updates with its own deploy key" \
     eval 'out_has "signed your GitHub account out of this computer." && out_hasnt "(it updates with its own deploy key)"'
 check "key not verified: the command to try again names the release, which outlives the checkout" \
-    out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"
+    out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current  # once the install has finished"
+check "key not verified: that line, pasted whole, parses as shell (its note is a comment)" \
+    pasted_parses "--repo ~/rso/current  # once the install has finished"
 check "key not verified: no command names the checkout, which the install removes" \
     out_hasnt "projects/RenAndStimPi/scripts/setup_terminal_deploy_key.sh"
 check "key not verified: the closing lines give the command" \
@@ -2336,9 +2481,9 @@ check "then tried the person's own sign-in, which a non-admin's cannot do" \
     eval 'before "gh issue view" "gh repo deploy-key" && out_has "adding the key with your own sign-in instead (that needs admin rights on"'
 check "the key was not checked again" test "$(grep -c "^deploy-key setup" "$CUR_SB/events.log")" = 1
 check "how to finish once the request is answered" \
-    eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"'
+    eval 'out_has "Once the key request above is answered, or a repository admin has added the" && out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current  # once the install has finished"'
 check "the Pi fetches through its key, so the session leaves after the installer; no update promise" \
-    eval 'out_has "so the session does not stay." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
 check "no close reason to read: the request never closed" no_event "gh api"
 done_sb
 
@@ -2353,7 +2498,7 @@ check "so the admin's own sign-in was tried" event "gh repo deploy-key"
 check "points to the answer, which says why" \
     out_has "The key registrar did not confirm the key: its answer at https://github.com/JConeLab/morebees-installer/issues/42 says why."
 check "the session leaves after the installer, no update promise" \
-    eval 'out_has "so the session does not stay." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
+    eval 'out_has "so this run signs the session out." && before "installer ran" "gh auth logout" && out_hasnt "Future updates arrive inside the app."'
 done_sb
 
 echo "67. RSO_KEY_REGISTRAR=0: no request; an admin adds the key, as before"
@@ -2652,12 +2797,19 @@ done_sb
 
 echo "88. a token from GH_TOKEN: no sign-out advice that gh would refuse"
 fresh_sandbox
-touch "$CUR_SB/gh_session"
 ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "exit 0" rc_is 0
-check "says nothing was stored, and gives no gh auth logout" \
-    eval 'out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; nothing was stored on this computer." && out_hasnt "sign it out with" && no_event "gh auth logout"'
+check "says this run did not store the token, and gives no gh auth logout" \
+    eval 'out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; this run did not store it on this computer." && out_hasnt "sign it out with" && no_event "gh auth logout"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
+check "beside a sign-in stored here, on a Pi that fetches through its key: that sign-in is signed out, the token set aside" \
+    eval 'rc_is 0 && event "gh auth logout --hostname github.com" && test ! -e "$CUR_SB/gh_session" && gh_helpers_gone'
+check "... and the run says why, and that this gh does not revoke its token" \
+    eval 'out_has "nothing on this computer fetches through the GitHub session stored here, so this run signs it out." && out_has "This gh does not revoke its token when it signs out; GitHub revokes an unused one on its own."'
 done_sb
 
 echo "89. a key GitHub calls in use: the reason, and where to read what to do"
@@ -2704,7 +2856,11 @@ check "says the registrar registered it, and what may be wrong" \
 check "never says it could not register the key, or that the key is in use" \
     eval 'out_hasnt "could not register the deploy key automatically" && out_hasnt "already in use"'
 check "the command to check again names the release" \
-    out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current (once the install has finished)"
+    out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current  # once the install has finished"
+check "says that steps for adding the key, if that command prints them, are not needed" \
+    out_has "(if it prints steps for adding the key, skip them: the key is there)"
+check "no put-back caution: the release is built later from the checkout, which fetches through the key" \
+    out_hasnt "put the release back with"
 check "the session leaves after the installer, revoked: the App's key does not hang on it" \
     eval 'before "installer ran" "gh auth logout --hostname github.com" && no_event "--no-revoke" && out_has "This version of gh also revoked the sign-in token on GitHub."'
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
@@ -2753,13 +2909,15 @@ for revokes in 0 1; do
     sgit -C "$CUR_SB/src" commit -q -m "release v0.5.0"
     sgit -C "$CUR_SB/src" tag -a -m v0.5.0 v0.5.0
     sgit -C "$CUR_SB/src" push -q "$CUR_SB/remote.git" main refs/tags/v0.5.0
-    run_bootstrap "STUB_GH_REVOKES=$revokes" -- --standalone
+    run_bootstrap "STUB_GH_REVOKES=$revokes" STUB_MAKE_LAYOUT=1 -- --standalone
     check "gh revokes=$revokes: v0.5.0, which has no key script, installed" \
-        eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0" && out_has "this release has no deploy-key setup script"'
+        eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0" && out_has "this release has no deploy-key setup script, so this run sets up no deploy key."'
     check "gh revokes=$revokes: the session stays, and says why" \
         eval 'out_has "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it." && no_event "gh auth logout"'
     check "gh revokes=$revokes: the sign-out command" \
         out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com"
+    check "gh revokes=$revokes: no command to point the release at a key that does not exist" \
+        out_hasnt "point the release at it"
     if [ "$revokes" = 1 ]; then
         check "a gh that revokes: says so" out_has "(this gh also revokes its token on GitHub)"
     else
@@ -2793,6 +2951,8 @@ check "exit 0, the session stays, and says why" \
     eval 'rc_is 0 && out_has "keeping your GitHub session: this computer fetches over HTTPS, and its updates use it." && no_event "gh auth logout"'
 check "the release's origin is left as it was" \
     test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+check "once the key works, point the release at it, then sign out; no set-up command at the end" \
+    eval 'out_has "Once the deploy key works, point the release at it with:" && out_has "git ls-remote git@github-rso:JConeLab/RenAndStimPi.git HEAD >/dev/null && git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then sign the session out with:" && out_hasnt "When you no longer need it" && out_hasnt "Set the key up with:"'
 done_sb
 
 echo "99. a key file and no release folder, and the key does not work: the session leaves"
@@ -2800,7 +2960,7 @@ fresh_sandbox
 run_bootstrap STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone
 check "no ~/rso/current: the checkout this run made decides" test ! -e "$CUR_SB/home/rso/current"
 check "exit 0, signed out after the installer" \
-    eval 'rc_is 0 && out_has "so the session does not stay." && before "installer ran" "gh auth logout"'
+    eval 'rc_is 0 && out_has "so this run signs the session out." && before "installer ran" "gh auth logout"'
 done_sb
 
 echo "100. a new install whose release folder fetches over HTTPS while the key works: pointed at the key"
@@ -2823,6 +2983,8 @@ check "the reused sign-in leaves after the installer, with --no-revoke only" \
     eval 'before "installer ran" "gh auth logout --hostname github.com --no-revoke" && ! grep -qx "gh auth logout --hostname github.com" "$CUR_SB/events.log"'
 check "says why it was not revoked, and leaves no session behind" \
     eval 'out_has "this run did not create that sign-in, so it signed out without revoking it" && out_hasnt "a reused GitHub session is still signed in"'
+check "the set-up command at the end has no caution: the release fetches through the key" \
+    eval 'out_has "Set the key up with: bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current" && out_hasnt "put the release back with"'
 done_sb
 
 echo "102. an installed Pi whose release fetches over HTTPS, though its key works: no claim that it updates with the key"
@@ -2850,6 +3012,553 @@ check "exit 0, the key works" eval 'rc_is 0 && out_has "the key registrar added 
 check "the release folder that was there before keeps its origin" \
     eval 'test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git && out_hasnt "pointed the release in ~/rso/current"'
 check "no claim that it updates with its own deploy key" out_hasnt "(it updates with its own deploy key)"
+check "the session its updates use stays, and the run says why" \
+    eval 'no_event "gh auth logout" && out_has "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and"'
+check "the command that points that release at the key, given once" \
+    eval '[ "$(grep -cF "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" "$CUR_SB/out.txt")" = 1 ]'
+done_sb
+
+# A Terminal PC's release folder from before this run, fetching over HTTPS.
+https_release() {
+    mkdir -p "$CUR_SB/home/rso/releases/v0.4.8"
+    sgit init -q "$CUR_SB/home/rso/releases/v0.4.8"
+    sgit -C "$CUR_SB/home/rso/releases/v0.4.8" remote add origin https://github.com/JConeLab/RenAndStimPi.git
+    ln -s "$CUR_SB/home/rso/releases/v0.4.8" "$CUR_SB/home/rso/current"
+}
+
+echo "104. a Terminal PC run again and refused (status 3), whose release fetches over HTTPS with a reused sign-in, while the key works: the sign-in stays"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_REVOKES=1 STUB_INSTALLER_RC=3 -- --terminal
+check "exit 3, with a reused sign-in and a key that works" \
+    eval 'rc_is 3 && no_event "gh auth login" && out_has "the key registrar added the deploy key, and it works"'
+check "the sign-in stays: no sign-out, and gh's credential helper is still there" \
+    eval 'no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone'
+check "the release keeps its origin" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+check "says why, with the command that points the release at the key, then how to sign out without revoking" \
+    eval 'out_has "keeping the reused GitHub session: the release in ~/rso/current fetches over HTTPS, and" && out_has "    git ls-remote git@github-rso:JConeLab/RenAndStimPi.git HEAD >/dev/null && git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then sign the session out with: gh auth logout --hostname github.com --no-revoke"'
+check "never says it signed out" out_hasnt "signed your GitHub account out of this computer"
+done_sb
+
+echo "105. a new install whose release fetches over HTTPS, and pointing it at the key fails: the run gives git's reason, and the sign-in stays (terminal)"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git STUB_SET_URL_FAILS=1 -- --terminal
+check "exit 0, and the run gives git's reason, not its restatement" \
+    eval 'rc_is 0 && out_has "could not point the release in ~/rso/current at this computer'"'"'s deploy key:" && out_has "    error: could not lock config file .git/config: Permission denied" && out_hasnt "fatal: could not set"'
+check "the release keeps its origin" \
+    test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git
+check "once that is fixed, the command that points the release at the key, given once; the sign-in stays" \
+    eval 'out_has "Once that is fixed, point the release at the key with:" && no_event "gh auth logout" && out_has "keeping your GitHub session: the release in ~/rso/current fetches over HTTPS, and" && [ "$(grep -cF "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" "$CUR_SB/out.txt")" = 1 ]'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git STUB_SET_URL_FAILS=1 -- --standalone
+check "standalone: signed out before the installer, as always; the command comes once, after git's reason" \
+    eval 'rc_is 0 && before "gh auth logout" "installer ran" && out_has "Once that is fixed, point the release at the key with:" && [ "$(grep -cF "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" "$CUR_SB/out.txt")" = 1 ] && out_hasnt "Set the key up with:"'
+done_sb
+
+echo "106. a Terminal PC whose ~/rso/current pointed at a folder that is gone: the release the wizard makes is this run's, and is pointed at the key"
+fresh_sandbox
+mkdir -p "$CUR_SB/home/rso"
+ln -s "$CUR_SB/home/rso/releases/gone" "$CUR_SB/home/rso/current"
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git -- --terminal
+check "exit 0, and the new release is pointed at the key" \
+    eval 'rc_is 0 && out_has "pointed the release in ~/rso/current at this computer'"'"'s deploy key (it did not fetch through it)" && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = "git@github-rso:JConeLab/RenAndStimPi.git"'
+check "signed out after the wizard, since it updates with its own deploy key" \
+    eval 'before "wizard ran" "gh auth logout" && out_has "(it updates with its own deploy key)" && out_has "Future updates arrive inside the app."'
+done_sb
+
+echo "107. a token from GH_TOKEN and no sign-in stored here, with a Terminal PC's release that fetches over HTTPS while the key works: gh's helper lines go, and the command that points the release at the key"
+fresh_sandbox
+https_release
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "exit 0, with the token and no new sign-in" \
+    eval 'rc_is 0 && no_event "gh auth login" && out_has "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; this run did not store it on this computer."'
+check "no sign-in is stored here, so gh's credential-helper lines go" gh_helpers_gone
+check "says its updates need a sign-in, with the command that points it at the key, and no sign-out advice" \
+    eval 'out_has "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in." && out_has "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_hasnt "sign the session out with"'
+done_sb
+
+echo "108. a token from GH_TOKEN beside a sign-in stored here, with a Terminal PC's release that fetches over HTTPS while the key works: the stored sign-in and gh's helper lines stay"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "exit 0, and nothing signed out" eval 'rc_is 0 && no_event "gh auth logout" && test -f "$CUR_SB/gh_session"'
+check "gh's helper lines stay for the stored sign-in, and the run says so" \
+    eval '! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"'
+check "with the command that points the release at the key, then how to sign that session out" \
+    eval 'out_has "git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then sign that session out with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+check "says this run did not store the token, not that nothing is stored here" \
+    eval 'out_has "this run did not store it on this computer." && out_hasnt "nothing is stored" && out_hasnt "nothing was stored"'
+done_sb
+
+echo "109. a token from GH_TOKEN that added the key itself, with a release that fetches over HTTPS: deleting the token deletes the key, and the run says so"
+fresh_sandbox
+https_release
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the token added the key, which works" \
+    eval 'rc_is 0 && event "gh repo deploy-key add" && out_has "deploy key registered on JConeLab/RenAndStimPi with your sign-in"'
+check "says that deleting the token deletes the key, and how long the token lasts" \
+    eval 'out_has "That token added this computer'"'"'s deploy key: deleting the token also deletes the key." && out_has "That token stays valid on GitHub until you revoke it where it was made"'
+done_sb
+
+echo "110. a reused sign-in that added the key itself, with a release that fetches over HTTPS: it stays, and the run says what revoking it deletes"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_REVOKES=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the sign-in added the key and stays" \
+    eval 'rc_is 0 && event "gh repo deploy-key add" && no_event "gh auth logout" && test -f "$CUR_SB/gh_session"'
+check "says that revoking it deletes the key, and to replace the key with one the registrar adds" \
+    eval 'out_has "That sign-in added this computer'"'"'s deploy key, so revoking it deletes the key, and GitHub" && out_has "itself revokes a sign-in after a year without use: replace the key with one the key"'
+check "with the sign-out advice that keeps the token" \
+    out_has "Then sign the session out with: gh auth logout --hostname github.com --no-revoke"
+done_sb
+
+echo "111. a Terminal PC whose wizard removed the checkout and then failed, leaving no release folder, while the key works: the sign-in serves nothing, so it leaves"
+fresh_sandbox
+run_bootstrap STUB_WIZARD_REMOVES_CHECKOUT=1 STUB_INSTALLER_RC=1 -- --terminal
+check "exit 1, with no release folder and no checkout" \
+    eval 'rc_is 1 && test ! -e "$CUR_SB/home/rso/current" && test ! -e "$CUR_SB/home/projects/RenAndStimPi"'
+check "signed out, with no claim that a release fetches over HTTPS" \
+    eval 'event "gh auth logout" && out_hasnt "keeping your GitHub session" && out_hasnt "fetches over HTTPS, and its updates use it" && out_hasnt "fetches over HTTPS, so its updates need"'
+done_sb
+
+echo "112. a Terminal PC run again and refused, whose release fetches over HTTPS with a reused sign-in, while the key does not work: point the release at the key once it works, then sign out"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 STUB_INSTALLER_RC=3 -- --terminal
+check "exit 3, and the sign-in stays" eval 'rc_is 3 && no_event "gh auth logout" && test -f "$CUR_SB/gh_session"'
+check "says that the release's updates use it" \
+    out_has "a reused GitHub session is still signed in on this box: the release in ~/rso/current"
+check "point the release at the key once it works, then sign out; never sign out first" \
+    eval 'out_has "Once the deploy key works, point the release at it with:" && out_has "git ls-remote git@github-rso:JConeLab/RenAndStimPi.git HEAD >/dev/null && git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then sign the session out with: gh auth logout --hostname github.com --no-revoke" && out_hasnt "Once the deploy key works, sign it out with:"'
+done_sb
+
+echo "113. a token from GH_TOKEN, and a new Terminal PC release that fetches over HTTPS while the key does not work: the closing line gives the command that sets the key up"
+fresh_sandbox
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git \
+    STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the closing line gives the set-up command, not the one for a key that works" \
+    eval 'rc_is 0 && out_has "Set the key up with: bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current" && out_hasnt "which works, with:"'
+check "with the caution for this release's older script, which the release on HTTPS needs" \
+    eval 'grep -A3 -F "Set the key up with:" "$CUR_SB/out.txt" | grep -F "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git" | grep -q "RenAndStimPi\.git$"'
+check "the put-back command, copied to the end of its line, parses as shell" \
+    eval 'l="$(grep -F "put the release back with: " "$CUR_SB/out.txt" | head -n 1 | sed "s/.*put the release back with: //")" && [ -n "$l" ] && bash -n -c "$l" 2>/dev/null'
+done_sb
+
+echo "114. a release whose key script takes --verify-first (v0.5.1 on): the commands use it, with no caution"
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 STUB_REGISTRAR=approve -- --standalone
+check "exit 0, with v0.5.1" eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.1"'
+check "the command to check the key again takes --verify-first" \
+    out_has "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current --verify-first  # once the install has finished"
+check "with the note about steps for adding the key, and no caution" \
+    eval 'out_has "(if it prints steps for adding the key, skip them: the key is there)" && out_hasnt "put the release back with"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git \
+    STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "a release on HTTPS whose script takes --verify-first: the closing set-up command uses it, with no caution" \
+    eval 'rc_is 0 && out_has "Set the key up with: bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current --verify-first" && out_hasnt "put the release back with"'
+done_sb
+fresh_sandbox
+add_release v0.5.1 no
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git STUB_SET_URL_FAILS=1 -- --terminal
+check "pointing the release fails: the command is the release's own script with --verify-first, given once" \
+    eval 'rc_is 0 && out_has "Once that is fixed, point the release at the key with:" && [ "$(grep -cF "bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current --verify-first" "$CUR_SB/out.txt")" = 1 ] && out_hasnt "git ls-remote git@github-rso"'
+done_sb
+
+echo "115. a token from GH_TOKEN beside a sign-in stored here, on a Pi that fetches through its key: the stored sign-in goes, without revoking it"
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_REVOKES=1 STUB_MAKE_LAYOUT=1 -- --standalone
+check "exit 0, and the stored sign-in is signed out with --no-revoke, the token set aside" \
+    eval 'rc_is 0 && event "gh auth logout --hostname github.com --no-revoke" && test ! -e "$CUR_SB/gh_session"'
+check "its helper lines go, and the run says what it did" \
+    eval 'gh_helpers_gone && out_has "signed out the GitHub session stored on this computer, without revoking it (this run did not create it)."'
+check "... and why: the computer updates with its own deploy key" \
+    eval 'before_out "this computer updates with its own deploy key, so this run signs out the GitHub session stored here." "signed out the GitHub session stored on this computer"'
+done_sb
+
+echo "116. a reused sign-in that added the key, which does not work yet, on a refused Terminal PC run whose release fetches over HTTPS: what revoking it deletes"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 RSO_KEY_REGISTRAR=0 STUB_INSTALLER_RC=3 -- --terminal
+check "exit 3; the sign-in added the key, which does not work yet, and stays" \
+    eval 'rc_is 3 && event "gh repo deploy-key add" && out_has "deploy key registered but not verified yet" && test -f "$CUR_SB/gh_session"'
+check "says that revoking it deletes the key" \
+    out_has "That sign-in added this computer's deploy key, so revoking it deletes the key, and GitHub"
+done_sb
+
+echo "117. a token from GH_TOKEN that added the key, which does not work yet: deleting the token deletes the key, and gh's helper lines go"
+fresh_sandbox
+https_release
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_KEY_VERIFY_FAILS=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the token added the key, which does not work yet" \
+    eval 'rc_is 0 && event "gh repo deploy-key add" && out_has "deploy key registered but not verified yet"'
+check "says that deleting the token deletes the key, and how long the token lasts" \
+    eval 'out_has "That token added this computer'"'"'s deploy key: deleting the token also deletes the key." && out_has "That token stays valid on GitHub until you revoke it where it was made"'
+check "no sign-in is stored here, so gh's helper lines go" gh_helpers_gone
+done_sb
+
+echo "118. a Terminal PC whose wizard removed the checkout and then failed, with a key that does not work: nothing is left to serve, so the sign-in leaves"
+fresh_sandbox
+run_bootstrap STUB_WIZARD_REMOVES_CHECKOUT=1 STUB_INSTALLER_RC=1 STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 1, signed out, and the run says why" \
+    eval 'rc_is 1 && event "gh auth logout" && out_has "no release or checkout is left on this computer for a GitHub session to serve, so this" && out_has "run signs the session out."'
+check "with no claim that something fetches over HTTPS" \
+    eval 'out_hasnt "fetches over HTTPS, and its updates use it" && out_hasnt "keeping your GitHub session"'
+done_sb
+
+echo "119. a reinstall whose target's key script takes --verify-first, on a Pi whose own does not: the re-run command takes it, and a reinstall that does not finish ends with the command for the release still there"
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+rm "$CUR_SB/alias.git"
+run_bootstrap RSO_GIT_REF=v0.5.1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --standalone --reinstall keep
+check "the key failed, so the run signed in and handed off to the v0.5.1 installer" \
+    eval 'event "gh auth login" && call_has "release=v0.5.1"'
+check "the re-run command names ~/rso/current, with the target's --verify-first" \
+    out_has "/rso/current/scripts/setup_terminal_deploy_key.sh --repo $CUR_SB/home/rso/current --verify-first  # once the reinstall has finished"
+check "that line, pasted whole, parses as shell (its note is a comment)" \
+    pasted_parses "--verify-first  # once the reinstall has finished"
+check "the reinstall finished: the set-up command once, from the closing lines" \
+    eval 'test "$(grep -cF "Set the key up with:" "$CUR_SB/out.txt")" = 1 && before_out "The deploy key did not reach GitHub in this run" "Set the key up with:"'
+done_sb
+for code in 3 4; do
+    if [ "$code" = 3 ]; then ending="Stopped before installing"; else ending="The reinstall did not finish"; fi
+    installed_sandbox v0.5.0 yes
+    add_release v0.5.1 yes
+    rm "$CUR_SB/alias.git"
+    run_bootstrap RSO_GIT_REF=v0.5.1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 STUB_INSTALLER_RC="$code" -- --standalone --reinstall keep
+    check "a reinstall that ends with $code, with v0.5.0 still in ~/rso/current: the set-up command for its script, without --verify-first" \
+        eval 'rc_is '"$code"' && out_has "Set the key up with: bash ~/rso/current/scripts/setup_terminal_deploy_key.sh --repo ~/rso/current" && test "$(grep -F "Set the key up with:" "$CUR_SB/out.txt" | grep -cF -- "--verify-first")" = 0'
+    check "... after the run says how the reinstall ended" before_out "$ending" "Set the key up with:"
+    done_sb
+done
+
+echo "120. a token from GH_TOKEN beside a sign-in stored here, a Terminal PC's release on HTTPS, and a key that does not work yet: the sign-in stays, with what to do once the key works"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_REVOKES=1 STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the stored sign-in and gh's helper lines stay" \
+    eval 'rc_is 0 && no_event "gh auth logout" && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone'
+check "says why, then to point the release at the key once it works, then how to sign out without revoking" \
+    eval 'out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_has "over HTTPS with it." && out_has "Once the deploy key works, point the release at it with:" && out_has "Then sign that session out with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com --no-revoke"'
+done_sb
+
+echo "121. a sign-in stored beside a token that a sign-out leaves in place: the run says so, with how to remove it"
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_LOGOUT_KEEPS=1 STUB_MAKE_LAYOUT=1 -- --standalone
+check "exit 0, and the stored sign-in is still there" eval 'rc_is 0 && test -f "$CUR_SB/gh_session"'
+check "says it could not be removed, and how to remove it" \
+    eval 'out_has "the GitHub session stored on this computer could not be removed." && out_has "Remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+done_sb
+
+echo "122. a new Terminal PC whose wizard builds the release over HTTPS, with an older key script and a key that does not work: the re-run command carries the caution"
+fresh_sandbox
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_LAYOUT_ORIGIN=https://github.com/JConeLab/RenAndStimPi.git \
+    STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 -- --terminal
+check "exit 0, and the release ends on HTTPS" \
+    eval 'rc_is 0 && test "$(sgit -C "$CUR_SB/home/rso/current" config --get remote.origin.url)" = https://github.com/JConeLab/RenAndStimPi.git'
+check "the re-run command, printed before the wizard ran, carries the caution" \
+    eval 'grep -A4 -F "then re-run:" "$CUR_SB/out.txt" | grep -qF "put the release back with: git -C ~/rso/current remote set-url origin https://github.com/JConeLab/RenAndStimPi.git"'
+done_sb
+
+echo "123. a run that ends early, after the sign-in, on a Terminal PC whose release fetches over HTTPS through it: no advice to remove the sign-in its updates need"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap RSO_GIT_REF=v9.9.9 -- --terminal
+check "a failed run, with the reused sign-in left in place" eval '! rc_is 0 && test -f "$CUR_SB/gh_session"'
+check "says the release's updates use it, and to remove it only when it is no longer needed" \
+    eval 'out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "When you no longer need it, remove it with: gh auth logout --hostname github.com" && out_hasnt "Remove it with:"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token RSO_GIT_REF=v9.9.9 -- --terminal
+check "with a token beside a stored sign-in: the same, with gh told to set the token aside" \
+    eval '! rc_is 0 && test -f "$CUR_SB/gh_session" && out_has "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+done_sb
+
+echo "124. a reused sign-in with a release on HTTPS that has no key script: it stays, and the run says why"
+fresh_sandbox
+sgit -C "$CUR_SB/src" rm -q scripts/setup_terminal_deploy_key.sh
+sgit -C "$CUR_SB/src" commit -q -m "release v0.5.0"
+sgit -C "$CUR_SB/src" tag -a -m v0.5.0 v0.5.0
+sgit -C "$CUR_SB/src" push -q "$CUR_SB/remote.git" main refs/tags/v0.5.0
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "exit 0, with no key script and the reused sign-in kept" \
+    eval 'rc_is 0 && out_has "this release has no deploy-key setup script, so this run sets up no deploy key." && test -f "$CUR_SB/gh_session"'
+check "says the release's updates use it, and to sign it out only when it is no longer needed" \
+    eval 'out_has "a reused GitHub session is still signed in on this box: the release in ~/rso/current" && out_has "When you no longer need it, sign it out with:" && out_hasnt "point the release at it"'
+done_sb
+
+echo "125. a run that stops at the access check: the session could not be shown to read the app repository, and the run says so with how to remove it"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap -- --terminal
+check "a reused sign-in without access, on a Terminal PC whose release fetches over HTTPS: the run stops there, the sign-in left in place" \
+    eval 'rc_is 1 && out_has "could not read JConeLab/RenAndStimPi with this GitHub account" && test -f "$CUR_SB/gh_session"'
+check "... says so, to keep it only if GitHub could not be reached, and how to remove it" \
+    eval 'out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "keep it if GitHub could not be" && out_has "In that case, remove it with: gh auth logout --hostname github.com"'
+check "... with no plain word that the release's updates use it" \
+    eval 'out_hasnt "fetches over HTTPS with that session." && out_hasnt "When you no longer need it"'
+done_sb
+fresh_sandbox
+https_release
+run_bootstrap STUB_GH_LOGIN_NO_ACCESS=1 -- --terminal
+check "this run's own sign-in, without access: the run says so, and to remove it" \
+    eval 'rc_is 1 && event "gh auth login" && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be" && out_hasnt "fetches over HTTPS with that session."'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap -- --standalone
+check "a new Pi with a reused sign-in without access: the same, with no release to keep it for" \
+    eval 'rc_is 1 && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "keep it if GitHub could not be"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "a token from GH_TOKEN without access, beside a stored sign-in the release uses: the token failed the check, not that sign-in" \
+    eval 'rc_is 1 && out_has "could not read JConeLab/RenAndStimPi with the token from GH_TOKEN or GITHUB_TOKEN: it cannot read the repository" && out_hasnt "This run could not confirm" && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "When you no longer need it, remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com"'
+done_sb
+
+echo "126. a run that ends early after the access check, on a Terminal PC whose release fetches over HTTPS, with a deploy key here: point the release at the key, then remove the session"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+mkdir -p "$CUR_SB/home/.ssh"; touch "$CUR_SB/home/.ssh/rso_deploy_ed25519"
+run_bootstrap RSO_GIT_REF=v9.9.9 -- --terminal
+check "a failed run, with the reused sign-in left in place" eval '! rc_is 0 && test -f "$CUR_SB/gh_session"'
+check "the command that points the release at the key, then how to remove the session" \
+    eval 'out_has "Once the deploy key works, point the release at it with:" && out_has "    git ls-remote git@github-rso:JConeLab/RenAndStimPi.git HEAD >/dev/null && git -C ~/rso/current remote set-url origin git@github-rso:JConeLab/RenAndStimPi.git" && out_has "Then remove the session with: gh auth logout --hostname github.com" && out_hasnt "When you no longer need it"'
+done_sb
+
+echo "127. a reused sign-in, a release without the key script, and no ~/rso/current: the sign-in stays for the checkout, and the run says why"
+fresh_sandbox
+sgit -C "$CUR_SB/src" rm -q scripts/setup_terminal_deploy_key.sh
+sgit -C "$CUR_SB/src" commit -q -m "release v0.5.0"
+sgit -C "$CUR_SB/src" tag -a -m v0.5.0 v0.5.0
+sgit -C "$CUR_SB/src" push -q "$CUR_SB/remote.git" main refs/tags/v0.5.0
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap -- --standalone
+check "exit 0, no ~/rso/current, and the reused sign-in kept" \
+    eval 'rc_is 0 && test ! -e "$CUR_SB/home/rso/current" && test -f "$CUR_SB/gh_session"'
+check "says why it stays, and to sign it out when no longer needed, with no word of a deploy key there is not" \
+    eval 'out_has "a reused GitHub session is still signed in on this box: the checkout in $CUR_SB/home/projects/RenAndStimPi" && out_has "fetches over HTTPS with it." && out_has "When you no longer need it, sign it out with: gh auth logout --hostname github.com" && out_hasnt "Once the deploy key works"'
+check "... and no claim about updates, which the closing lines say do not arrive in the app yet" \
+    eval 'out_hasnt "its updates use it" && out_hasnt "updates will use" && out_has "There is no release folder at ~/rso/current"'
+done_sb
+for who in signin token; do
+    fresh_sandbox
+    sgit -C "$CUR_SB/src" rm -q scripts/setup_terminal_deploy_key.sh
+    sgit -C "$CUR_SB/src" commit -q -m "release v0.5.0"
+    sgit -C "$CUR_SB/src" tag -a -m v0.5.0 v0.5.0
+    sgit -C "$CUR_SB/src" push -q "$CUR_SB/remote.git" main refs/tags/v0.5.0
+    if [ "$who" = signin ]; then
+        run_bootstrap -- --standalone
+        lead="keeping your GitHub session: the checkout in $CUR_SB/home/projects/RenAndStimPi"
+    else
+        touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+        run_bootstrap GH_TOKEN=test-token -- --standalone
+        lead="The GitHub session stored on this computer stays: the checkout in $CUR_SB/home/projects/RenAndStimPi"
+    fi
+    check "$who: the same state names the checkout, with no claim about updates" \
+        eval 'rc_is 0 && out_has "'"$lead"'" && out_has "fetches over HTTPS with it." && out_hasnt "its updates use it" && out_hasnt "updates will use"'
+    done_sb
+done
+
+echo "128. a reinstall that ends with 3 or 4: the set-up command only after a sign-in, with a key that does not work, and no command given for the release yet"
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/releases/v0.5.0" remote set-url origin https://github.com/JConeLab/RenAndStimPi.git
+run_bootstrap RSO_GIT_REF=v0.5.1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 STUB_INSTALLER_RC=3 -- --standalone --reinstall keep
+check "a Pi whose v0.5.0 fetches over HTTPS, signed in by this run, stopped with 3: the command that points the release at the key, once" \
+    eval 'rc_is 3 && event "gh auth login" && out_has "Once the deploy key works, point the release at it with:" && test "$(grep -cF "git ls-remote git@github-rso:JConeLab/RenAndStimPi.git HEAD >/dev/null && git -C ~/rso/current remote set-url origin" "$CUR_SB/out.txt")" = 1'
+check "... and no set-up command, whose older script would move the release first" out_hasnt "Set the key up with:"
+done_sb
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+rm "$CUR_SB/alias.git"
+run_bootstrap RSO_GIT_REF=v0.5.1 STUB_INSTALLER_RC=4 -- --standalone --reinstall keep
+check "a key that the registrar's answer made work, and a reinstall put back (4): no set-up command" \
+    eval 'rc_is 4 && event "gh auth login" && event "gh issue create" && out_hasnt "Set the key up with:"'
+done_sb
+installed_sandbox v0.5.0 yes
+add_release v0.5.1 yes
+sgit -C "$CUR_SB/home/rso/releases/v0.5.0" remote set-url origin https://github.com/JConeLab/RenAndStimPi.git
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap RSO_GIT_REF=v0.5.1 STUB_INSTALLER_RC=4 -- --standalone --reinstall keep
+check "no sign-in in this run (its release answered over HTTPS), and a reinstall put back (4): no set-up command" \
+    eval 'rc_is 4 && no_event "gh auth login" && out_hasnt "Set the key up with:"'
+done_sb
+fresh_sandbox
+mkdir -p "$CUR_SB/home/rso/releases/v0.4.9/scripts"
+sgit init -q "$CUR_SB/home/rso/releases/v0.4.9"
+sgit -C "$CUR_SB/home/rso/releases/v0.4.9" remote add origin git@github-rso:JConeLab/RenAndStimPi.git
+cp "$TEMPLATES/deploykey" "$CUR_SB/home/rso/releases/v0.4.9/scripts/setup_terminal_deploy_key.sh"
+ln -s "$CUR_SB/home/rso/releases/v0.4.9" "$CUR_SB/home/rso/current"
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_KEY_VERIFY_FAILS=1 STUB_GH_DEPLOYKEY_RC=1 RSO_KEY_REGISTRAR=0 STUB_INSTALLER_RC=3 -- --terminal
+check "a Terminal PC refused (3), whose release has the key script and fetches through a key that does not work: no set-up command" \
+    eval 'rc_is 3 && out_has "Stopped before installing" && out_hasnt "Set the key up with:"'
+done_sb
+
+echo "129. a token from GH_TOKEN beside a stored sign-in, signed out where nothing is left to fetch through the key: no claim that the computer updates with its key"
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_WIZARD_REMOVES_CHECKOUT=1 STUB_INSTALLER_RC=1 -- --terminal
+check "no release and no checkout left, the key working: the stored sign-in is signed out" \
+    eval 'rc_is 1 && test ! -e "$CUR_SB/home/projects/RenAndStimPi" && event "gh auth logout" && test ! -e "$CUR_SB/gh_session"'
+check "... with no reason that names updates through the key" \
+    eval 'out_has "signed out the GitHub session stored on this computer" && out_hasnt "this computer updates with its own deploy key"'
+done_sb
+
+echo "130. GitHub that cannot be reached after the sign-in check: what the run leaves is still named, and gh's helper lines stay for a stored sign-in"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 -- --terminal
+check "a reused sign-in, a release on HTTPS, and the access check failing with GitHub out of reach: the early-end advice still comes" \
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi." && out_has "keep it if GitHub could not be"'
+done_sb
+fresh_sandbox
+run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 RSO_GIT_REF=v9.9.9 -- --standalone
+check "this run's own sign-in on a new Pi, gh auth status failing after it as when GitHub goes out of reach, and the run stopping later: named, with how to remove it" \
+    eval '! rc_is 0 && event "gh auth login" && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "Remove it with: gh auth logout --hostname github.com"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_INSTALLER_RC=1 -- --terminal
+check "a token beside a stored sign-in, a release on HTTPS and a key that works, with GitHub out of reach at the end: the stored sign-in and gh's helper lines stay" \
+    eval 'rc_is 1 && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_hasnt "so its updates need a GitHub sign-in"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_GH_LOGOUT_KEEPS=1 STUB_MAKE_LAYOUT=1 -- --standalone
+check "a sign-out that leaves the sign-in, with GitHub out of reach: the run says it could not be removed" \
+    eval 'test -f "$CUR_SB/gh_session" && out_has "the GitHub sign-in could not be removed from this computer." && out_has "Remove it with: gh auth logout --hostname github.com" && out_hasnt "signed your GitHub account out of this computer"'
+done_sb
+
+echo "131. a gh without auth token (before 2.17, as Ubuntu 22.04's apt gh): a stored sign-in is still found, while GitHub can be reached"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 -- --terminal
+check "108's case: the stored sign-in and gh's helper lines stay, and the run says so" \
+    eval 'rc_is 0 && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && no_event "gh auth token"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 -- --terminal
+check "125's first case: the early-end advice still comes" \
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi."'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_MAKE_LAYOUT=1 -- --standalone
+check "115's case: the stored sign-in beside the token is signed out" \
+    eval 'rc_is 0 && event "gh auth logout --hostname github.com" && test ! -e "$CUR_SB/gh_session" && out_has "signed out the GitHub session stored on this computer"'
+check "... with gh's list of commands read once" test "$(grep -c "^gh-help auth --help" "$CUR_SB/events.log")" = 1
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 STUB_INSTALLER_RC=1 -- --terminal
+check "108's case with GitHub out of reach at the end: the sign-in, found in hosts.yml, and gh's helper lines stay" \
+    eval 'rc_is 1 && test -f "$CUR_SB/gh_session" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_STATUS_OFFLINE_AFTER=1 -- --terminal
+check "125's first case with GitHub out of reach at the end: what the run leaves is still named" \
+    eval 'rc_is 1 && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "This run could not confirm that the session can read JConeLab/RenAndStimPi."'
+done_sb
+
+echo "132. a stored sign-in that this run did not check, or that GitHub rejected: the run says only what holds for it"
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token -- --terminal
+check "beside a token, which is what this run checked, with a release on HTTPS: it stays, with what fetches with it, and no claim that it works" \
+    eval 'rc_is 0 && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches" && out_has "over HTTPS with it." && out_hasnt "its updates use it" && out_hasnt "its token valid"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 -- --terminal
+check "rejected, without a token, the new sign-in failing, with a release on HTTPS: not used, and it stays, with no choice to make" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box." && out_has "This run did not use it: GitHub rejected it, or could not be reached." && out_has "fetches over HTTPS with it, so it stays: a run again uses it if" && out_hasnt "emove it with" && out_hasnt "a run again reuses it" && out_hasnt "This run could not confirm" && out_hasnt "its token valid"'
+done_sb
+for revokes in 0 1; do
+    fresh_sandbox
+    touch "$CUR_SB/gh_session"
+    run_bootstrap STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 "STUB_GH_REVOKES=$revokes" -- --standalone
+    if [ "$revokes" = 1 ]; then cmd="gh auth logout --hostname github.com --no-revoke"; else cmd="gh auth logout --hostname github.com"; fi
+    check "gh revokes=$revokes: rejected, on a new Pi: not used, with the command that removes it, and no word on its token" \
+        eval 'rc_is 1 && out_has "This run did not use it: GitHub rejected it, or could not be reached." && grep -q "Remove it with: '"$cmd"'\$" "$CUR_SB/out.txt" && out_hasnt "keep it if" && out_hasnt "its token valid"'
+    done_sb
+done
+
+echo "133. a token that GitHub does not accept at the sign-in step, and an old gh's hosts.yml"
+fresh_sandbox
+run_bootstrap GH_TOKEN=test-token STUB_GH_STATUS_OFFLINE_AFTER=0 -- --standalone
+check "a token that gh auth status rejects: the run names the token, and offers no sign-in" \
+    eval 'rc_is 1 && out_has "GitHub did not accept the token from GH_TOKEN or GITHUB_TOKEN, or could not be reached: check the token" && no_event "gh auth login" && out_hasnt "One-time GitHub sign-in"'
+done_sb
+fresh_sandbox
+https_release
+touch "$CUR_SB/gh_session"
+run_bootstrap GH_TOKEN=test-token STUB_GH_STATUS_OFFLINE_AFTER=0 STUB_GH_REVOKES=1 -- --terminal
+check "... beside a stored sign-in a release on HTTPS fetches with: stored, not signed in, and no word on its token's validity" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)." && out_has "The release in ~/rso/current fetches over HTTPS with that session." && out_has "(--no-revoke does not revoke its token: revoking it would delete any deploy key it added)" && out_hasnt "its token valid"'
+done_sb
+fresh_sandbox
+https_release
+mkdir -p "$CUR_SB/home/.config/gh"; printf 'github.com:\n    git_protocol: ssh\n' > "$CUR_SB/home/.config/gh/hosts.yml"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_HOSTS_FIXED=1 -- --terminal
+check "an old gh's hosts.yml holding a setting and no token: no sign-in stored, no sign-out, and the setting kept" \
+    eval 'rc_is 0 && gh_helpers_gone && out_has "The release in ~/rso/current fetches over HTTPS, so its updates need a GitHub sign-in." && no_event "gh auth logout" && grep -q "git_protocol: ssh" "$CUR_SB/home/.config/gh/hosts.yml"'
+done_sb
+for where in GH_CONFIG_DIR XDG_CONFIG_HOME; do
+    fresh_sandbox
+    https_release
+    touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+    if [ "$where" = GH_CONFIG_DIR ]; then cfg="GH_CONFIG_DIR=$CUR_SB/ghcfg"; hosts="$CUR_SB/ghcfg/hosts.yml"
+    else cfg="XDG_CONFIG_HOME=$CUR_SB/xdg"; hosts="$CUR_SB/xdg/gh/hosts.yml"; fi
+    run_bootstrap GH_TOKEN=test-token STUB_GH_NO_AUTH_TOKEN=1 "$cfg" -- --terminal
+    check "an old gh with $where set: the stored sign-in is found in that folder's hosts.yml" \
+        eval 'rc_is 0 && test -f "'"$hosts"'" && ! gh_helpers_gone && out_has "The GitHub session stored on this computer stays: the release in ~/rso/current fetches"'
+    done_sb
+done
+fresh_sandbox
+touch "$CUR_SB/gh_session"
+run_bootstrap STUB_GH_NO_AUTH_TOKEN=1 STUB_GH_SESSION_REVOKED=1 STUB_GH_LOGIN_RC=1 -- --standalone
+check "an old gh, a stored sign-in GitHub rejected, and the new sign-in failing on a new Pi: not used, with the command that removes it" \
+    eval 'rc_is 1 && out_has "this run ended early; a GitHub session is still stored on this box." && out_has "This run did not use it: GitHub rejected it, or could not be reached." && grep -q "Remove it with: gh auth logout --hostname github.com\$" "$CUR_SB/out.txt"'
 done_sb
 
 echo
