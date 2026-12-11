@@ -14,6 +14,8 @@
 # seams, so no test reads or changes the computer it runs on.
 #
 # Run from the repo root:  bash tests/run_tests.sh   (Linux or macOS, bash 3.2+)
+# The reinstall journal's scenarios also need python3 in /usr/bin or /bin: the
+# bootstrap reads the journal with it.
 #
 # Assertions that read files after a run are passed to eval in single quotes,
 # so their $variables expand when the assertion runs, not when it is written.
@@ -42,6 +44,12 @@ check() {  # check <description> <command...>
 }
 out_has()   { grep -qF -- "$1" "$CUR_SB/out.txt"; }
 out_hasnt() { ! grep -qF -- "$1" "$CUR_SB/out.txt"; }
+out_before() {  # out_before <text> <later text>: both printed, the first one first
+    local a b
+    a="$(grep -nF -- "$1" "$CUR_SB/out.txt" | head -n 1 | cut -d: -f1)"
+    b="$(grep -nF -- "$2" "$CUR_SB/out.txt" | head -n 1 | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
 rc_is()     { [ "$(cat "$CUR_SB/rc.txt")" = "$1" ]; }
 event()     { grep -qF -- "$1" "$CUR_SB/events.log"; }
 no_event()  { ! grep -qF -- "$1" "$CUR_SB/events.log"; }
@@ -1237,6 +1245,7 @@ run_bootstrap RSO_GIT_REF=v0.5.0-rc.2 -- --standalone
 check "exit 3" rc_is 3
 check "the guidance card" \
     eval 'out_has "MoreBees v0.4.9 is installed on this Pi." && out_has "never remove ~/rso" && out_has "Nothing was changed."'
+check "... with no reinstall's journal, it offers --only for one part" out_has "To repair one part without reinstalling: --only <phase>."
 check "lists the newest release tags" out_has "Newest release tags: v0.5.0-rc.2 v0.4.9 v0.4.8"
 check "the temporary copy is removed" no_build_left
 check "the checkout in ~/projects keeps its HEAD and origin" test "$(snapshot "$CUR_SB/home/projects/RenAndStimPi")" = "$before_projects"
@@ -3857,9 +3866,9 @@ check "a check that fails on GitHub's host key: the run points to the README's e
 done_sb
 
 # A reinstall's run journal (the app installer's phase 3b) on the sandbox's Pi.
-write_journal() {  # write_journal <its target T>
+write_journal() {  # write_journal <its target T> [<mode: keep (default) or delete>]
     mkdir -p "$CUR_SB/var/lib/morebees"
-    printf '{"schema": 2, "run": "20261210T120000Z-42", "mode": "keep", "O": "v0.4.9", "T": "%s"}\n' "$1" \
+    printf '{"schema": 2, "run": "20261210T120000Z-42", "mode": "%s", "O": "v0.4.9", "T": "%s"}\n' "${2:-keep}" "$1" \
         > "$CUR_SB/var/lib/morebees/reinstall-run.json"
 }
 write_stub() {  # write_stub <launcher>: a reinstall's maintenance stub in its place
@@ -3887,6 +3896,17 @@ run_bootstrap -- --standalone --only 90
 check "an empty role file (a power cut): still this refusal, not the role check's" \
     eval 'rc_is 3 && out_has "so --only is not run:" && out_hasnt "This computer is set up as a MoreBees"'
 done_sb
+installed_sandbox v0.5.0 yes
+write_journal v0.5.0
+printf '    999 sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh --reinstall keep\n' > "$CUR_SB/ps.txt"
+run_bootstrap -- --standalone --only 75
+check "--only while the reinstall's installer runs (ps's pid right-justified): exit 3, naming it" \
+    eval 'rc_is 3 && no_event "installer ran" && out_has "A MoreBees installer is running on this Pi:" && out_has "pid 999: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"'
+check "... the unfinished reinstall, and to let that installer end" \
+    eval 'out_has "so --only is not run:" && out_has "Let the installer that is running end" && out_hasnt "To finish or undo it"'
+check "... the installer named before the refusal, and only once" \
+    eval 'out_before "A MoreBees installer is running on this Pi:" "so --only is not run:" && [ "$(grep -cF "A MoreBees installer is running on this Pi:" "$CUR_SB/out.txt")" = 1 ]'
+done_sb
 
 echo "136. a reinstall that has not finished: a full run is routed as provisioned, to the journal's target"
 installed_sandbox v0.4.9 no
@@ -3913,6 +3933,18 @@ run_bootstrap -- --standalone
 check "no role file and ~/rso/current dangling: still routed as provisioned" \
     eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0" && out_hasnt "An unfinished MoreBees install was found"'
 done_sb
+new_sandbox real
+add_release v0.4.8 no
+add_release v0.5.1 yes
+sgit clone -q --bare "$CUR_SB/src" "$CUR_SB/remote.git"
+ln -s "$CUR_SB/remote.git" "$CUR_SB/alias.git"
+write_journal v0.5.1
+run_bootstrap -- --standalone
+check "a journal on a Pi with no ~/rso, role file, launcher or deploy key: routed as provisioned, to the journal's target" \
+    eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.1" && out_hasnt "An unfinished MoreBees install was found"'
+check "... the temporary copy, made from nothing, gets an origin, so the key steps run on it cleanly" \
+    eval 'out_hasnt "No such remote" && grep -q "^deploy-key setup --repo $CUR_SB/home/\.cache/morebees/build\.[^ ]* --verify-first$" "$CUR_SB/events.log"'
+done_sb
 
 echo "137. the journal's target: not refused as older than the installed release; RSO_GIT_REF still chooses"
 installed_sandbox v0.5.1 yes
@@ -3933,9 +3965,45 @@ installed_sandbox v0.4.9 no
 add_release v0.5.0 yes
 mkdir -p "$CUR_SB/var/lib/morebees"
 echo "not json" > "$CUR_SB/var/lib/morebees/reinstall-run.json"
+rm -f "$CUR_SB/etc/rso/role" "$CUR_SB/home/rso/current"
+ln -s "$CUR_SB/home/rso/releases/gone" "$CUR_SB/home/rso/current"
 run_bootstrap -- --standalone
-check "a journal that cannot be read: routed as provisioned, the newest release" \
-    eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0"'
+check "a journal that cannot be read, no role file and ~/rso/current dangling: still routed as provisioned, the newest release" \
+    eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0" && out_hasnt "An unfinished MoreBees install was found" && out_hasnt "This computer is set up as a MoreBees"'
+done_sb
+installed_sandbox v0.4.9 no
+add_release v0.5.0 yes
+write_journal "--upload-pack=touch"
+run_bootstrap -- --standalone
+check "a journal target that is not tag-shaped is dropped: the newest release, and the text reaches no command line" \
+    eval 'rc_is 0 && call_has "RSO_GIT_REF=v0.5.0" && out_hasnt "upload-pack" && ! grep -q "upload-pack" "$CUR_SB/events.log" "$CUR_SB/installer_call.txt"'
+done_sb
+installed_sandbox v0.5.1 yes
+add_release v0.5.0 yes
+write_journal v0.5.1
+run_bootstrap RSO_GIT_REF=v0.5.0 -- --standalone
+check "an RSO_GIT_REF older than the installed release is still refused on a Pi with a journal" \
+    eval 'rc_is 3 && out_has "RSO_GIT_REF=v0.5.0 is older than the installed v0.5.1" && no_event "installer ran"'
+done_sb
+installed_sandbox v0.4.9 no
+add_release v0.5.0 yes
+write_journal v9.9.9
+run_bootstrap -- --standalone
+check "a journal whose target is gone: refused, with RSO_GIT_REF as the way out, not the same run again" \
+    eval 'rc_is 3 && out_has "v9.9.9 (the target of the reinstall that has not finished) does not exist" && out_has "RSO_GIT_REF=<a release tag whose installer can reinstall> before bash." && out_hasnt "it hands the Pi to the v9.9.9 installer"'
+done_sb
+installed_sandbox v0.4.9 no
+add_release v0.5.0 no
+write_journal v0.5.0
+run_bootstrap -- --standalone
+check "a journal whose target's installer cannot reinstall: the card, then RSO_GIT_REF as the way out, not --only" \
+    eval 'rc_is 3 && out_has "Reinstalling it needs a release" && out_hasnt "To repair one part without reinstalling" && out_has "RSO_GIT_REF=<a release tag whose installer can reinstall> before bash." && out_hasnt "it hands the Pi to the v0.5.0 installer"'
+done_sb
+installed_sandbox v0.5.0 yes
+write_journal v0.5.0
+run_bootstrap -- --standalone --dry-run
+check "--dry-run on a Pi with a journal: says a full run goes to the journal's release, then asks ~/rso/current's installer" \
+    eval 'rc_is 0 && out_has "A reinstall has not finished on this Pi: a full run hands it to the installer of" && out_has "v0.5.0, which finishes or undoes it first" && call_has "arg=--dry-run"'
 done_sb
 
 echo "138. --only while an installer runs: refused, naming it, whatever the phase"
@@ -3974,6 +4042,15 @@ mkdir -p "$CUR_SB/run/lock"
 echo 999999 > "$(lock_file)"
 run_bootstrap -- --standalone --only 40
 check "a lock file nobody holds: the --only run goes on" eval 'rc_is 0 && event "installer ran"'
+done_sb
+installed_sandbox v0.4.9 no
+{
+    echo "  4242 zenity --warning --title=MoreBees --text=MoreBees is being reinstalled. or: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"
+    echo "  4243 nano /home/pi/rso/current/installers/standalone/install_standalone.sh"
+} > "$CUR_SB/ps.txt"
+run_bootstrap -- --standalone --only 40
+check "the stub's dialog and an editor naming install_standalone.sh are not installers: the --only run goes on" \
+    eval 'rc_is 0 && event "installer ran" && out_hasnt "A MoreBees installer is running on this Pi"'
 done_sb
 fresh_sandbox
 echo "999 sudo bash /home/pi/projects/RenAndStimPi/installers/standalone/install_standalone.sh" > "$CUR_SB/ps.txt"
@@ -4017,6 +4094,8 @@ run_bootstrap -- --standalone
 check "a full run while the reinstall's installer runs: exit 3, before any sign-in or the installer" \
     eval 'rc_is 3 && no_event "installer ran" && no_event "gh auth login" && out_has "pid 999: sudo bash /home/pi/rso/current/installers/standalone/install_standalone.sh"'
 check "... and it says nothing was changed" out_has "Wait for it to end, then run this again. Nothing was changed."
+check "... and to let that installer end, not to run the same command again" \
+    eval 'out_has "Let the installer that is running end" && out_hasnt "To finish or undo it"'
 done_sb
 # A Delete stopped while ~/rso/current pointed at nothing: the journal's
 # target is not on the Pi, the old release and the old setup copy are in a
@@ -4026,7 +4105,7 @@ done_sb
 installed_sandbox v0.5.0 yes
 add_release v0.5.1 yes
 h="$CUR_SB/home"
-write_journal v0.5.1
+write_journal v0.5.1 delete
 trash="$h/.morebees-trash-20261210T120000Z-42"
 mkdir -p "$trash" "$h/rso/.morebees-trash-20261210T120000Z-42"
 mv "$h/projects/RenAndStimPi" "$trash/00"

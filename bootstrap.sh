@@ -239,6 +239,7 @@ JOURNAL_T=""         # ... and the release it installs, when the journal says
 STUBBED=0            # a launcher is a reinstall's maintenance stub
 INSTALLER_ACTIVITY=() # what _installer_activity found: the lock's holder, installer processes
 ACTIVITY_SHOWN=0     # this run has already printed INSTALLER_ACTIVITY
+JOURNAL_T_REFUSED=0  # the same run again would stop the same way: _blocked_note names RSO_GIT_REF
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 
@@ -2704,8 +2705,8 @@ _installer_activity() {
         if command -v flock >/dev/null 2>&1; then
             ( exec 9<"$RUN_LOCK" || exit 2; flock -n -s 9 || exit 1 ) 2>/dev/null || rc=$?
             [[ "$rc" != 1 ]] || held=1
-        elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-            held=1   # without flock: the live process the file names
+        elif [[ -n "$pid" ]] && { [[ -d "/proc/$pid" ]] || kill -0 "$pid" 2>/dev/null; }; then
+            held=1   # without flock: the live process the file names (kill -0 cannot see root's)
         fi
         if [[ "$held" == 1 ]]; then
             [[ -z "$pid" ]] || args="$(ps -o args= -p "$pid" 2>/dev/null | head -n 1 || true)"
@@ -2718,11 +2719,29 @@ _installer_activity() {
         args="${line#"$pid"}"
         args="${args#"${args%%[![:space:]]*}"}"
         [[ -n "$pid" && "$pid" != "$$" ]] || continue
-        case "$args" in
-            *install_standalone.sh*) INSTALLER_ACTIVITY+=("pid $pid: ${args:0:110}") ;;
-        esac
+        _runs_installer "$args" && INSTALLER_ACTIVITY+=("pid $pid: ${args:0:110}")
     done < <(ps -Ao pid=,args= 2>/dev/null || true)
     [[ ${#INSTALLER_ACTIVITY[@]} -gt 0 ]]
+}
+
+# _runs_installer <args>: a process that runs the standalone installer: a shell
+# or sudo, with install_standalone.sh itself as one of its words. A command that
+# only names it (the maintenance stub's dialog, an editor, a pager) is not one.
+_runs_installer() {
+    local first w
+    local -a words=()
+    read -r -a words <<<"$1"
+    first="${words[0]:-}"
+    case "${first##*/}" in
+        bash | sh | dash | sudo) ;;
+        *) return 1 ;;
+    esac
+    for w in "${words[@]}"; do
+        case "$w" in
+            install_standalone.sh | */install_standalone.sh) return 0 ;;
+        esac
+    done
+    return 1
 }
 
 _show_activity() {
@@ -2744,6 +2763,9 @@ _blocked_note() {
     warn "reinstall that has not finished here${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: its launchers stay maintenance stubs until then."
     if [[ ${#INSTALLER_ACTIVITY[@]} -gt 0 ]]; then
         warn "Let the installer that is running end, then run the one-line command again if MoreBees is still blocked."
+    elif [[ "$JOURNAL_T_REFUSED" == 1 ]]; then
+        warn "To finish or undo it, run the one-line command again, without --only, with"
+        warn "RSO_GIT_REF=<a release tag whose installer can reinstall> before bash."
     else
         [[ -z "$JOURNAL_T" ]] || via=" (it hands the Pi to the $JOURNAL_T installer, the release that reinstall installs)"
         warn "To finish or undo it, run the one-line command again, without --only$via."
@@ -2954,7 +2976,7 @@ _ref_kind() {
         return 0
     fi
     _ls_remote 1 refs "refs/tags/$t" "refs/heads/$t" "refs/tags/v$t" \
-        || die "could not reach $APP_SLUG to look up RSO_GIT_REF=$t (network problem? try again)."
+        || die "could not reach $APP_SLUG to look up the release $t (network problem? try again)."
     if _ls_has "refs/tags/$t"; then
         REF_KIND=tag
     elif _ls_has "refs/heads/$t"; then
@@ -2979,7 +3001,13 @@ reinstall_guidance_card() {
     warn "$installed Reinstalling it needs a release"
     warn "whose installer can keep or delete your data (the first is planned for v0.5.2)."
     warn "Run again with RSO_GIT_REF=<a newer tag> when one exists."
-    warn "To repair one part without reinstalling: --only <phase>."
+    if [[ "$JOURNAL" == 1 ]]; then
+        # --only waits for the reinstall, and the same run again stops here
+        # again: the blocked note names RSO_GIT_REF as the way out.
+        JOURNAL_T_REFUSED=1
+    else
+        warn "To repair one part without reinstalling: --only <phase>."
+    fi
     warn "Your recorded sessions are in ~/rso/shared/data: never remove ~/rso."
     if _fill_remote_tags 0; then
         tags="$(_newest_tags 5 | tr '\n' ' ')"
@@ -3002,6 +3030,8 @@ resolve_reinstall_target() {
     if [[ -n "$t" ]]; then
         what="RSO_GIT_REF=$t"
         [[ "$from" == RSO_GIT_REF ]] || what="$t ($from)"
+        # A refusal of the journal's own target names the way out (_blocked_note).
+        [[ "$from" == RSO_GIT_REF ]] || JOURNAL_T_REFUSED=1
         if [[ "$t" =~ ^[0-9a-f]{7,40}$ ]]; then
             refuse "$what looks like a commit: a reinstall installs release tags only. Nothing was changed."
         fi
@@ -3012,6 +3042,7 @@ resolve_reinstall_target() {
             missing_v) refuse "$what does not exist. Did you mean v$t? Nothing was changed." ;;
             *) refuse "$what does not exist on $APP_SLUG (release tags look like vX.Y.Z). Nothing was changed." ;;
         esac
+        JOURNAL_T_REFUSED=0
         if [[ "$from" != RSO_GIT_REF ]]; then
             _log "not compared with the installed release: $t is the unfinished reinstall's own target"
         elif [[ -n "$O" ]] && semver_cmp "$t" "$O"; then
@@ -3084,6 +3115,11 @@ prepare_build_clone() {
             signin_fallback
             GIT_TERMINAL_PROMPT=0 git -C "$BUILD" fetch --quiet "https://github.com/$APP_SLUG.git" \
                 "refs/tags/$REF:refs/tags/$REF" || die "could not fetch $REF from $APP_SLUG."
+            # A copy with no origin (no release, install folder or deploy key to
+            # copy it from) gets the address it was fetched from, as a new Pi's
+            # clone has: the key script switches origin, and stops without one.
+            [[ -n "$(_origin_url "$BUILD")" ]] \
+                || git -C "$BUILD" remote add origin "https://github.com/$APP_SLUG.git"
         fi
     fi
     git -C "$BUILD" checkout --quiet --detach "refs/tags/$REF" \
@@ -3467,6 +3503,10 @@ main() {
                     installed_only_run "$@"
                 fi
                 if _has_info_flag "$@"; then
+                    if [[ "$JOURNAL" == 1 ]]; then
+                        warn "A reinstall has not finished on this Pi: a full run hands it to the installer of"
+                        warn "${JOURNAL_T:-the release it was installing}, which finishes or undoes it first; this shows ~/rso/current's installer."
+                    fi
                     installed_info_run "$@"
                 fi
                 # A reinstall that has not finished, with an installer still

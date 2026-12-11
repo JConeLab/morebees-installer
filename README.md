@@ -98,9 +98,10 @@ install there. Pass `--terminal` to override.
 ## A Raspberry Pi that already has MoreBees
 
 The bootstrap looks for an earlier install: `~/rso`, `/etc/rso/role`,
-`/usr/local/bin/rso-standalone-gui` or `/usr/local/bin/renandstimpi-gui`. A
-computer whose `/etc/rso/role` names another role (a Terminal PC, for example) is
-not reinstalled as a standalone Pi.
+`/usr/local/bin/rso-standalone-gui`, `/usr/local/bin/renandstimpi-gui` or a
+reinstall's journal (`/var/lib/morebees/reinstall-run.json`, below). A computer
+whose `/etc/rso/role` names another role (a Terminal PC, for example) is not
+reinstalled as a standalone Pi, unless a reinstall's journal is there (below).
 
 A Pi is **provisioned** when `~/rso/current` exists and `/etc/rso/role` says
 `standalone`, the installer's own rule; phase 70 sets up both at its cutover. A Pi
@@ -129,11 +130,13 @@ when the Pi's own deploy key cannot fetch the release it needs.
   before an `--only` run of one of them the bootstrap checks that no MoreBees
   window, task or hardware setup is running and that the camera recorder has no
   session open; otherwise it stops and says what is running.
-- Before any `--only` run, of any phase and on any Pi, the bootstrap checks that
-  no installer runs: the installer's lock (`/run/lock/morebees-install.lock`, read
-  without creating it) and any `install_standalone.sh` process. Releases from
-  before v0.5.1 have no lock of their own, so a second installer would run beside
-  the first. When one runs, it stops with nothing changed and names it.
+- Before any `--only` run, of any phase and on any Pi, and before a full run on
+  a Pi with an unfinished reinstall (below), the bootstrap checks that no
+  installer runs: the installer's lock (`/run/lock/morebees-install.lock`, read
+  without creating it) and any process that runs `install_standalone.sh` (a
+  window or an editor that only names it does not count). Releases from before
+  v0.5.1 have no lock of their own, so a second installer would run beside the
+  first. When one runs, it stops with nothing changed and names it.
 - **A reinstall that has not finished.** A reinstall (from v0.5.2, planned)
   records its steps in `/var/lib/morebees/reinstall-run.json` and turns the
   launchers into maintenance stubs until it ends; a power cut or a killed run
@@ -143,11 +146,16 @@ when the Pi's own deploy key cannot fetch the release it needs.
   routed as on a provisioned Pi whatever `~/rso/current` and `/etc/rso/role` look
   like (a power cut can leave the role file empty), to the release the journal
   names, unless `RSO_GIT_REF` names another; that release is not refused as older
-  than the installed one. Any refusal on a Pi with the journal or a stub says
-  that MoreBees stays blocked and how that ends.
+  than the installed one. While an installer runs (that reinstall, most likely),
+  the full run stops too, with nothing changed, before any sign-in or key step.
+  When a standalone run is refused on a Pi with the journal or a stub, the
+  refusal also says that MoreBees stays blocked and how that ends; only the
+  refusal of the two opposite NVMe flags, which comes before the Pi is read, does
+  not.
 - **`--help` or `--dry-run`** without `--only` runs the installed release's
   installer with your arguments, as you and not as root: it prints its help or
-  its plan and changes nothing.
+  its plan and changes nothing. On a Pi with an unfinished reinstall it first says
+  that a full run hands the Pi to the release the journal names instead.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -168,7 +176,9 @@ when the Pi's own deploy key cannot fetch the release it needs.
   newest release tags and stops with nothing changed. Your recorded sessions are
   in `~/rso/shared/data`: never remove `~/rso`.
 - A computer whose `/etc/rso/role` names another role (a Terminal PC, for
-  example) is not reinstalled as a standalone Pi.
+  example) is not reinstalled as a standalone Pi, unless a reinstall's journal is
+  there (above): the role check is then left to the installer that finishes that
+  reinstall.
 - On a Raspberry Pi 5 that starts from an NVMe drive, the
   [NVMe power check](#a-raspberry-pi-5-that-starts-from-an-nvme-drive) runs
   before an `--only` run or a reinstall hands off.
@@ -266,12 +276,15 @@ did not start with them.
 
 **When it runs.** On a new Pi, or one whose install stopped part way, it runs
 first, before the sign-in. On a provisioned Pi it runs before an `--only` run or
-a reinstall hands off: after the check for another role on the computer and,
-for `--only` runs of phases 20, 70, 75 and 90, after the check that MoreBees is
-not in use, which it repeats for any run before it changes the line or advises
-a restart. On a reinstall it runs before the release is chosen, so a run that
-is later refused for its release can still stop first for a restart, and its
-question can come before the reinstall's. `--help` and `--dry-run` skip it.
+a reinstall hands off: after the check for another role on the computer (none
+when a reinstall has not finished), after the check that no installer runs
+(before an `--only` run, and before a reinstall on a Pi with an unfinished one)
+and, for `--only` runs of phases 20, 70, 75 and 90, after the check that
+MoreBees is not in use, which it repeats for any run before it changes the line
+or advises a restart. On a reinstall it runs before the release is chosen, so a
+run that is later refused for its release can still stop first for a restart,
+and its question can come before the reinstall's. `--help` and `--dry-run` skip
+it.
 
 **To undo** the settings, copy the undo command from the bootstrap's output or
 its log (the line `undo command:`), run it, then restart (`sudo reboot`). It
@@ -337,7 +350,7 @@ Environment variables (put them before `bash` in the install line, or before
 | `RSO_APP_REPO` | app repository slug | `JConeLab/RenAndStimPi` |
 | `RSO_GIT_REF` | tag, branch or SHA to install (a reinstall takes release tags only) | latest stable `vX.Y.Z` |
 | `GH_TOKEN` | pre-issued token for fully headless installs. It must read the app repository and, for the key request, open issues in this repository. A classic token needs the scopes `repo` and `read:org` (without `read:org`, gh before 2.40, including Raspberry Pi OS Bookworm's 2.23, calls it not signed in); a fine-grained one needs both repositories, with *Contents: read* and *Issues: read and write*. The bootstrap stores nothing of it; a sign-in already stored on the computer is treated as a reused one (see [Your GitHub sign-in](#your-github-sign-in)) | none (browser device flow) |
-| `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b), and at the end of a reinstall that keeps the data (from v0.5.2, planned); passed to the installer on `sudo`'s command line, for a new install and a reinstall | unset |
+| `RSO_KEEP_BUILD_CLONE` | `1` keeps `~/projects/RenAndStimPi`, which the installer removes at the end of an install once the release in `~/rso` works (the standalone installer from v0.5.1, the lab setup wizard's phase 10b), and in a reinstall (from v0.5.2, planned), where a Keep keeps it at the end and a Delete leaves it out of what it removes; passed to the installer on `sudo`'s command line, for a new install and a reinstall | unset |
 | `RSO_KEY_REGISTRAR` | `0` (or `false`, `no`, `off`) never asks the key registrar: an admin's sign-in adds the key itself, and anyone else gets the public key printed for an admin to add | `1` |
 | `RSO_KEY_REGISTRAR_REPO` | the repository (owner/name) the key request goes to, for testing the registrar in a copy of this repository | `JConeLab/morebees-installer` |
 
@@ -642,14 +655,18 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
   it finish or close it, then run the command again.
-- **"A MoreBees installer is running on this Pi"**: an `--only` run found the
-  installer's lock held or an `install_standalone.sh` process. Wait for it to
-  end, then run the command again.
+- **"A MoreBees installer is running on this Pi"**: an `--only` run, or a full
+  run on a Pi with an unfinished reinstall, found the installer's lock held or a
+  process that runs `install_standalone.sh`. Wait for it to end, then run the
+  command again.
 - **"A reinstall has not finished on this Pi"** or **"MoreBees stays blocked"**:
   a reinstall was stopped part way (a power cut, a closed terminal), and MoreBees'
   launchers stay maintenance stubs until it is finished or undone. Run the install
   line again, without `--only`: the release that started the reinstall finishes
-  it, or puts the previous installation back.
+  it, or puts the previous installation back. When that release no longer exists
+  (the bootstrap says so), put `RSO_GIT_REF=<a release tag whose installer can
+  reinstall>` before `bash` in the install line: that release's installer
+  finishes or undoes it instead.
 - **"the downloaded bootstrap.sh does not match its pinned SHA-256"** (the install
   line) or **`sha256sum: WARNING: 1 computed checksum did NOT match`** (the long
   line): the download is not the pinned file, and nothing was run. Run the line
