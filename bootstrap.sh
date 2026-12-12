@@ -57,10 +57,11 @@
 # before phase 70's cutover is finished with the steps of a new Pi.
 #
 # On a Raspberry Pi 5 that starts from an NVMe drive, the NVMe power settings
-# are checked first (nvme_power_check): before the sign-in on a new Pi, and
-# before the hand-off on a provisioned one. When the bootstrap adds them to the
-# boot line it stops with status 5, because they take effect only at the next
-# boot: restart the Pi, then run the same command again.
+# are checked (nvme_power_check) on a new or unfinished Pi after the check that
+# no installer runs and before the sign-in, and on a provisioned one before the
+# hand-off. When the bootstrap adds them to the boot line it stops with status
+# 5, because they take effect only at the next boot: restart the Pi, then run
+# the same command again.
 #
 # Two roles, one bootstrap:
 #   terminal    (default on a PC) Lab setup wizard: Terminal PC install +
@@ -104,7 +105,8 @@
 # copying its output here would turn off its live progress line.
 #
 # Test seams (the test suite points these into a sandbox): MB_BIN_DIR,
-# MB_ROLE_FILE, MB_RIGCAM_ENV, MB_RIGCAM_TIMEOUT, and for the NVMe check
+# MB_ROLE_FILE, MB_RIGCAM_ENV, MB_RIGCAM_TIMEOUT, MB_REINSTALL_JOURNAL and
+# MB_RUN_LOCK (the app installer's own seam for its lock), and for the NVMe check
 # MB_DT_MODEL, MB_BOOT_DIR, MB_SYSFS, MB_PROC_CMDLINE, MB_BOOT_ID and MB_TTY (the
 # terminal stdin is reattached to and the question is read from). The commands
 # the check runs (findmnt, lsblk, journalctl, dmesg, sudo, sync) are found on
@@ -150,6 +152,12 @@ BIN_DIR="${MB_BIN_DIR:-/usr/local/bin}"
 ROLE_FILE="${MB_ROLE_FILE:-/etc/rso/role}"
 RIGCAM_ENV="${MB_RIGCAM_ENV:-/etc/rso/rigcam.env}"
 RIGCAM_TIMEOUT="${MB_RIGCAM_TIMEOUT:-10}"
+# What the app installer's reinstall (phase 3b) leaves while it runs, or after it
+# was stopped part way: its run journal, root's and only read here, beside the
+# maintenance stubs it writes in place of the launchers. And the installer's
+# lock (phase 11), whose file holds its holder's process number.
+REINSTALL_JOURNAL="${MB_REINSTALL_JOURNAL:-/var/lib/morebees/reinstall-run.json}"
+RUN_LOCK="${MB_RUN_LOCK:-/run/lock/morebees-install.lock}"
 DT_MODEL="${MB_DT_MODEL:-/proc/device-tree/model}"
 BOOT_DIR="${MB_BOOT_DIR:-/boot/firmware}"
 SYSFS="${MB_SYSFS:-/sys}"
@@ -236,6 +244,14 @@ NVME_FIX_CMD=""      # ... and a command for that, when there is one
 NVME_CAN_ASK=0       # 1 when the NVMe check may ask: a terminal, and no --non-interactive ...
 NVME_NO_ASK=""       # ... and why it may not
 MB_IN_USE=()         # what _morebees_in_use found running
+JOURNAL=0            # a reinstall's run journal is on this Pi ...
+JOURNAL_RUN=""       # ... its run ...
+JOURNAL_T=""         # ... and the release it installs, when the journal says
+STUBBED=0            # a launcher is a reinstall's maintenance stub
+INSTALLER_ACTIVITY=() # what _installer_activity found: the lock's holder, installer processes
+ACTIVITY_SHOWN=0     # this run has already printed INSTALLER_ACTIVITY
+ONLY_REFUSED=0       # unfinished_reinstall_only's refusal named the unfinished reinstall (_blocked_note)
+JOURNAL_T_REFUSED=0  # the same run again would stop the same way (the journal's target refused, or the card on a Pi with a journal or a stub): _blocked_note names RSO_GIT_REF
 
 BLUE='\033[0;34m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 
@@ -286,6 +302,7 @@ die() {
 refuse() {
     local line
     for line in "$@"; do warn "$line"; done
+    _blocked_note
     # A session this run created has nothing left to do once the run stops.
     if [[ "$DID_LOGIN" == 1 && "$SIGNED_OUT" == 0 ]]; then sign_out; fi
     exit 3
@@ -2779,6 +2796,180 @@ _morebees_in_use() {
     [[ ${#MB_IN_USE[@]} -gt 0 ]]
 }
 
+# _journal_field <key>: a one-line string field of the reinstall's run journal;
+# nothing when the journal cannot be read or the field is something else.
+_journal_field() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 -I -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(0)
+value = doc.get(sys.argv[2]) if isinstance(doc, dict) else None
+if isinstance(value, str) and value and "\n" not in value:
+    print(value)' "$REINSTALL_JOURNAL" "$1" 2>/dev/null || true
+}
+
+# read_reinstall_traces: what a reinstall (the app installer's phase 3b) leaves
+# while it runs or after it was stopped part way: its run journal, and the
+# maintenance stubs it writes in place of the launchers. Read-only.
+read_reinstall_traces() {
+    local n
+    if [[ -e "$REINSTALL_JOURNAL" || -L "$REINSTALL_JOURNAL" ]]; then
+        JOURNAL=1
+        JOURNAL_RUN="$(_journal_field run)"
+        JOURNAL_T="$(_journal_field T)"
+        # The journal is root's, but its target goes on a command line: a tag only.
+        [[ "$JOURNAL_T" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || JOURNAL_T=""
+        [[ "$JOURNAL_RUN" =~ ^[A-Za-z0-9._:-]+$ ]] || JOURNAL_RUN=""
+    fi
+    for n in renandstimpi-gui renandstimpi-gui-launcher renandstimpi-setup rso-standalone-gui; do
+        if [[ -f "$BIN_DIR/$n" ]] && grep -qF "MoreBees maintenance stub" "$BIN_DIR/$n" 2>/dev/null; then
+            STUBBED=1
+        fi
+    done
+    if [[ "$JOURNAL" == 1 || "$STUBBED" == 1 ]]; then
+        _log "reinstall traces: journal $JOURNAL (run ${JOURNAL_RUN:-unknown}, target ${JOURNAL_T:-unknown}), stubs $STUBBED"
+    fi
+}
+
+# _installer_activity: whether an installer runs now: the installer's lock held
+# (probed in a subshell, read-only, so the file is never created and the lock
+# never kept), or an install_standalone.sh process. INSTALLER_ACTIVITY says
+# what was found; true when anything was.
+_installer_activity() {
+    local pid="" args="" held=0 rc=0 line
+    INSTALLER_ACTIVITY=()
+    if [[ -f "$RUN_LOCK" && ! -L "$RUN_LOCK" ]]; then
+        pid="$(head -n 1 "$RUN_LOCK" 2>/dev/null || true)"
+        [[ "$pid" =~ ^[0-9]+$ ]] || pid=""
+        if command -v flock >/dev/null 2>&1; then
+            ( exec 9<"$RUN_LOCK" || exit 2; flock -n -s 9 || exit 1 ) 2>/dev/null || rc=$?
+            [[ "$rc" != 1 ]] || held=1
+        elif [[ -n "$pid" ]] && { [[ -d "/proc/$pid" ]] || kill -0 "$pid" 2>/dev/null; }; then
+            held=1   # without flock: the live process the file names (kill -0 cannot see root's)
+        fi
+        if [[ "$held" == 1 ]]; then
+            [[ -z "$pid" ]] || args="$(ps -o args= -p "$pid" 2>/dev/null | head -n 1 || true)"
+            INSTALLER_ACTIVITY+=("the installer's lock is held${pid:+ by process $pid}${args:+ (${args:0:100})}")
+        fi
+    fi
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        pid="${line%%[[:space:]]*}"
+        args="${line#"$pid"}"
+        args="${args#"${args%%[![:space:]]*}"}"
+        [[ -n "$pid" && "$pid" != "$$" ]] || continue
+        _runs_installer "$args" && INSTALLER_ACTIVITY+=("pid $pid: ${args:0:110}")
+    done < <(ps -Ao pid=,args= 2>/dev/null || true)
+    [[ ${#INSTALLER_ACTIVITY[@]} -gt 0 ]]
+}
+
+# _runs_installer <args>: a process that runs the standalone installer: a shell
+# (after sudo, its options and VAR=value words, if any) with install_standalone.sh
+# itself as one of its words. A command that only names it (the maintenance
+# stub's dialog, an editor or a pager, through sudo or not) is not one.
+_runs_installer() {
+    local w shell=0
+    local -a words=()
+    read -r -a words <<<"$1"
+    [[ ${#words[@]} -gt 0 ]] || return 1
+    for w in "${words[@]}"; do
+        if [[ "$shell" == 0 ]]; then
+            case "$w" in
+                -* | [A-Za-z_]*=*) continue ;;   # sudo's options, VAR=value (a value may hold a /)
+            esac
+            case "${w##*/}" in
+                bash | sh | dash) shell=1 ;;
+                sudo) ;;
+                *) return 1 ;;
+            esac
+            continue
+        fi
+        case "$w" in
+            install_standalone.sh | */install_standalone.sh) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+_show_activity() {
+    local f
+    warn "A MoreBees installer is running on this Pi:"
+    for f in "${INSTALLER_ACTIVITY[@]}"; do warn "  $f"; done
+    ACTIVITY_SHOWN=1
+}
+
+# _blocked_note: on a Pi where a reinstall left its journal or a maintenance
+# stub, a refusal also says how that reinstall ends: with a stub, that MoreBees
+# stays blocked until then; with a journal and no stub (the reinstall had not
+# yet put the stubs in place, or had already taken them away), that --only
+# waits for it, unless the refusal (--only's) has just said so.
+_blocked_note() {
+    local via="" still="MoreBees is still blocked"
+    [[ "$JOURNAL" == 1 || "$STUBBED" == 1 ]] || return 0
+    if [[ "$ACTIVITY_SHOWN" != 1 ]] && _installer_activity; then
+        _show_activity
+    fi
+    if [[ "$STUBBED" == 1 ]]; then
+        warn "MoreBees stays blocked until an installer that can reinstall finishes or undoes the"
+        warn "reinstall that has not finished here${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: its launchers stay maintenance stubs until then."
+    else
+        if [[ "$ONLY_REFUSED" != 1 ]]; then
+            warn "A reinstall has not finished on this Pi${JOURNAL_RUN:+ (run $JOURNAL_RUN)}: until an installer that can reinstall"
+            warn "finishes or undoes it, the one-line command runs no --only."
+        fi
+        still="that reinstall has still not finished"
+    fi
+    if [[ ${#INSTALLER_ACTIVITY[@]} -gt 0 ]]; then
+        warn "Let the installer that is running end, then run the one-line command again if $still."
+    elif [[ "$JOURNAL_T_REFUSED" == 1 ]]; then
+        warn "To finish or undo it, run the one-line command again, without --only, with"
+        warn "RSO_GIT_REF=<a release tag whose installer can reinstall> before bash."
+    else
+        [[ -z "$JOURNAL_T" ]] || via=" (it hands the Pi to the $JOURNAL_T installer, the release that reinstall installs)"
+        if [[ -n "${RSO_GIT_REF:-}" && "${RSO_GIT_REF:-}" != "$JOURNAL_T" ]]; then
+            # The same command again goes to RSO_GIT_REF, which may be what was refused.
+            warn "To finish or undo it, run the one-line command again, without --only: with RSO_GIT_REF set to"
+            warn "a release tag whose installer can reinstall, or without RSO_GIT_REF$via."
+        else
+            warn "To finish or undo it, run the one-line command again, without --only$via."
+        fi
+    fi
+}
+
+# installer_busy_check: before every --only hand-off, not only for the phases
+# busy_check covers, before a full run on a Pi with a reinstall's journal, and
+# before a full run on a new Pi or one whose install stopped part way:
+# an installer released before the lock (the app's phase 11) cannot keep a
+# second one out, so an installer that runs now stops this run.
+installer_busy_check() {
+    BOOTSTRAP_STEP="installer-check"
+    _installer_activity || return 0
+    _show_activity
+    refuse "Wait for it to end, then run this again. Nothing was changed."
+}
+
+# unfinished_reinstall_only: --only on a Pi with a reinstall's journal: the
+# phases of a release cannot run while a reinstall is unfinished (B2).
+unfinished_reinstall_only() {
+    BOOTSTRAP_STEP="unfinished-reinstall"
+    if _installer_activity; then
+        _show_activity
+    fi
+    local nvme=()
+    if [[ "$NVME_FORCE" == 1 ]]; then
+        # nvme_power_check runs before a full run's hand-off, so the settings still go in first.
+        nvme=("To add the NVMe power settings first, keep --add-nvme-power-settings and leave out --only:"
+              "that run adds them where this Pi needs them, and stops for a restart, before it hands the Pi over.")
+    fi
+    ONLY_REFUSED=1
+    refuse "A reinstall has not finished on this Pi${JOURNAL_RUN:+ (run $JOURNAL_RUN)}, so --only is not run:" \
+           "that reinstall must be finished or undone first. Nothing was changed." ${nvme[@]+"${nvme[@]}"}
+}
+
 busy_check() {
     # Read-only. Installers released before the app's reinstall feature have no
     # busy guard of their own, so an --only run of a phase that stops or
@@ -2961,7 +3152,7 @@ _ref_kind() {
         return 0
     fi
     _ls_remote 1 refs "refs/tags/$t" "refs/heads/$t" "refs/tags/v$t" \
-        || die "could not reach $APP_SHOWN to look up RSO_GIT_REF=$t (network problem? try again)."
+        || die "could not reach $APP_SHOWN to look up the release $t (network problem? try again)."
     if _ls_has "refs/tags/$t"; then
         REF_KIND=tag
     elif _ls_has "refs/heads/$t"; then
@@ -2986,7 +3177,15 @@ reinstall_guidance_card() {
     warn "$installed Reinstalling it needs a release"
     warn "whose installer can keep or delete your data (the first is planned for v0.5.2)."
     warn "Run again with RSO_GIT_REF=<a newer tag> when one exists."
-    warn "To repair one part without reinstalling: --only <phase>."
+    # On a Pi with a journal or a stub, the same run again stops here again: the
+    # blocked note names RSO_GIT_REF as the way out. --only waits for a reinstall
+    # whose journal is there.
+    if [[ "$JOURNAL" == 1 || "$STUBBED" == 1 ]]; then
+        JOURNAL_T_REFUSED=1
+    fi
+    if [[ "$JOURNAL" != 1 ]]; then
+        warn "To repair one part without reinstalling: --only <phase>."
+    fi
     warn "Your recorded sessions are in ~/rso/shared/data: never remove ~/rso."
     if _fill_remote_tags 0; then
         tags="$(_newest_tags 5 | tr '\n' ' ')"
@@ -2999,19 +3198,38 @@ reinstall_guidance_card() {
 
 resolve_reinstall_target() {
     BOOTSTRAP_STEP="reinstall-target"
-    local t="${RSO_GIT_REF:-}" best="" tag
+    local t="${RSO_GIT_REF:-}" best="" tag what from="RSO_GIT_REF"
+    if [[ -n "$JOURNAL_T" ]] && { [[ -z "$t" ]] || [[ "$t" == "$JOURNAL_T" ]]; }; then
+        # The release whose installer started the unfinished reinstall: it can
+        # finish or undo it, whether the journal names it or RSO_GIT_REF does (as
+        # the maintenance stub advises). RSO_GIT_REF still chooses another.
+        t="$JOURNAL_T"
+        from="the target of the reinstall that has not finished"
+    fi
     if [[ -n "$t" ]]; then
+        what="RSO_GIT_REF=$t"
+        [[ "$from" == RSO_GIT_REF ]] || what="$t ($from)"
+        # A refusal of the journal's own target names the way out (_blocked_note).
+        # Set at those refusals only: _ref_kind may sign in first, and a refusal
+        # on the way there (an account that cannot read the app) is not about it.
+        local own=0
+        [[ "$from" == RSO_GIT_REF ]] || own=1
         if [[ "$t" =~ ^[0-9a-f]{7,40}$ ]]; then
-            refuse "RSO_GIT_REF=$t looks like a commit: a reinstall installs release tags only. Nothing was changed."
+            JOURNAL_T_REFUSED=$own
+            refuse "$what looks like a commit: a reinstall installs release tags only. Nothing was changed."
         fi
         _ref_kind "$t"
+        JOURNAL_T_REFUSED=$own
         case "$REF_KIND" in
             tag) ;;
-            branch) refuse "RSO_GIT_REF=$t is a branch: a reinstall installs release tags only. Nothing was changed." ;;
-            missing_v) refuse "RSO_GIT_REF=$t does not exist. Did you mean v$t? Nothing was changed." ;;
-            *) refuse "RSO_GIT_REF=$t does not exist on $APP_SHOWN (release tags look like vX.Y.Z). Nothing was changed." ;;
+            branch) refuse "$what is a branch: a reinstall installs release tags only. Nothing was changed." ;;
+            missing_v) refuse "$what does not exist. Did you mean v$t? Nothing was changed." ;;
+            *) refuse "$what does not exist on $APP_SHOWN (release tags look like vX.Y.Z). Nothing was changed." ;;
         esac
-        if [[ -n "$O" ]] && semver_cmp "$t" "$O"; then
+        JOURNAL_T_REFUSED=0
+        if [[ "$from" != RSO_GIT_REF ]]; then
+            _log "not compared with the installed release: $t is the unfinished reinstall's own target"
+        elif [[ -n "$O" ]] && semver_cmp "$t" "$O"; then
             if [[ "$SEMVER_CMP" == -1 ]] && ! _args_have --allow-older-release "$@"; then
                 refuse "RSO_GIT_REF=$t is older than the installed $O." \
                        "To install it anyway, run again with --allow-older-release. Nothing was changed."
@@ -3020,7 +3238,7 @@ resolve_reinstall_target() {
             _log "not compared by version: $t and $O are not both vX.Y.Z[-pre] tags"
         fi
         REF="$t"
-        info "reinstall target: $REF (RSO_GIT_REF)"
+        info "reinstall target: $REF ($from)"
         return 0
     fi
     if [[ -n "$O" ]] && _installer_can_reinstall "$CUR"; then
@@ -3081,6 +3299,11 @@ prepare_build_clone() {
             signin_fallback
             GIT_TERMINAL_PROMPT=0 git -C "$BUILD" fetch --quiet "https://github.com/$APP_SLUG.git" \
                 "refs/tags/$REF:refs/tags/$REF" || die "could not fetch $REF from $APP_SHOWN."
+            # A copy with no origin (no release, install folder or deploy key to
+            # copy it from) gets the address it was fetched from, as a new Pi's
+            # clone has: the key script switches origin, and stops without one.
+            [[ -n "$(_origin_url "$BUILD")" ]] \
+                || git -C "$BUILD" remote add origin "https://github.com/$APP_SLUG.git"
         fi
     fi
     git -C "$BUILD" checkout --quiet --detach "refs/tags/$REF" \
@@ -3130,11 +3353,14 @@ installed_full_run() {
     info "handing off to the MoreBees $REF installer, run from the temporary copy; it asks"
     info "what to do with the data on this Pi (sudo password may be requested)…"
     echo
-    local rc=0
+    local rc=0 keep=()
+    # As run_installer does: sudo resets the environment, so the setting goes on
+    # its command line, and only when it is set.
+    [[ -z "${RSO_KEEP_BUILD_CLONE:-}" ]] || keep=("RSO_KEEP_BUILD_CLONE=$RSO_KEEP_BUILD_CLONE")
     # PYTHONDONTWRITEBYTECODE: the installer runs as root from BUILD, and root's
     # caches there would keep the operator from removing it (_remove_build).
     _run_installer_cmd sudo RSO_GIT_REF="$REF" MB_REINSTALL_SOURCE=bootstrap PYTHONDONTWRITEBYTECODE=1 \
-        bash "$BUILD/$STANDALONE_ENTRY" "$@" || rc=$?
+        ${keep[@]+"${keep[@]}"} bash "$BUILD/$STANDALONE_ENTRY" "$@" || rc=$?
     finish_auth
     run_end "$rc"
 }
@@ -3428,7 +3654,12 @@ new_install() {
     # cutover writes. A run that made them both there leaves a Pi that the next
     # run finds installed, so an interrupt after that needs --only (run_end).
     # Either one alone before (a role file left without ~/rso/current) does not.
-    if [[ "$installed_before" == 0 && -e "$ROLE_FILE" && -d "$CUR/.git" ]]; then BECAME_PROVISIONED=1; fi
+    # Nor does an installer that left a reinstall's journal (a release that can
+    # reinstall, on a Pi this run took as unfinished): a run again finishes that
+    # reinstall, and refuses --only until then (B2).
+    if [[ "$installed_before" == 0 && -e "$ROLE_FILE" && -d "$CUR/.git" && ! -e "$REINSTALL_JOURNAL" ]]; then
+        BECAME_PROVISIONED=1
+    fi
     # Only after an installer that finished, as run_end's closing check: an
     # interrupted run ends now.
     if [[ "$rc" == 0 || "$rc" == 2 ]]; then
@@ -3472,12 +3703,29 @@ main() {
 
     if [[ "$ROLE" == "standalone" ]]; then
         detect_installed
-        if [[ "$INSTALLED" == 1 ]]; then
+        read_reinstall_traces
+        if [[ "$INSTALLED" == 1 || "$JOURNAL" == 1 ]]; then
             BOOTSTRAP_STEP="installed-pi"
-            check_installed_role
+            if [[ "$JOURNAL" == 1 ]]; then
+                # Before the role check: a power cut during a reinstall can leave
+                # /etc/rso/role empty, and the installer that finishes it repairs it.
+                _log "a reinstall's journal is on this Pi ($REINSTALL_JOURNAL): the role check is left to the installer that finishes it"
+                if _has_only "$@"; then
+                    unfinished_reinstall_only
+                fi
+            else
+                check_installed_role
+            fi
             read_installed_facts
-            if _has_only "$@" && _needs_busy_check "$(_only_list "$@")"; then
-                busy_check
+            if [[ "$JOURNAL" == 1 && "$PROVISIONED" != 1 ]]; then
+                PROVISIONED=1
+                _log "routed as provisioned: the reinstall's journal says a reinstall has not finished, whatever ~/rso/current and the role file look like"
+            fi
+            if _has_only "$@"; then
+                installer_busy_check
+                if _needs_busy_check "$(_only_list "$@")"; then
+                    busy_check
+                fi
             fi
             if [[ "$PROVISIONED" == 1 ]]; then
                 info "MoreBees is already installed on this Pi${O:+ ($O)}; the bootstrap changes nothing in ~/projects or ~/rso."
@@ -3492,18 +3740,62 @@ main() {
                     installed_only_run "$@"
                 fi
                 if _has_info_flag "$@"; then
+                    if [[ "$JOURNAL" == 1 ]]; then
+                        # The release resolve_reinstall_target starts from: RSO_GIT_REF, else
+                        # the journal's, else its own pick. Only the journal's own target
+                        # started the reinstall; a full run may refuse the others, and the
+                        # note says when (resolve_reinstall_target, reinstall_guidance_card).
+                        local next cond=""
+                        if [[ -n "${RSO_GIT_REF:-}" && "${RSO_GIT_REF:-}" != "$JOURNAL_T" ]]; then
+                            next="$RSO_GIT_REF"
+                            local tags="a missing or older tag"
+                            if _args_have --allow-older-release "$@"; then tags="a missing tag"; fi
+                            cond="A full run refuses RSO_GIT_REF=$RSO_GIT_REF, with nothing changed, if it is a branch, a commit, $tags, or a release whose installer cannot reinstall."
+                        elif [[ -n "$JOURNAL_T" ]]; then
+                            next="$JOURNAL_T"
+                        else
+                            next="the release a full run picks (the installed one when its installer can reinstall, otherwise the newest)"
+                            cond="If neither can reinstall, a full run stops with nothing changed."
+                        fi
+                        local shows="; this shows ~/rso/current's installer."
+                        [[ -f "$CUR/$STANDALONE_ENTRY" ]] || shows="."
+                        warn "A reinstall has not finished on this Pi: a full run${RSO_GIT_REF:+ with this RSO_GIT_REF} hands it to the installer of"
+                        warn "$next, which finishes or undoes it first$shows"
+                        [[ -z "$cond" ]] || warn "$cond"
+                        # A full run checks for one first (installer_busy_check) and stops until it ends.
+                        if _installer_activity; then
+                            _show_activity
+                            warn "A full run stops until it ends."
+                        fi
+                    fi
                     installed_info_run "$@"
+                fi
+                # A reinstall that has not finished, with an installer still
+                # running (that reinstall, most likely): stop before a sign-in,
+                # the key steps or the NVMe boot line, as --only does (B3).
+                if [[ "$JOURNAL" == 1 ]]; then
+                    installer_busy_check
                 fi
                 # Before the release is chosen: that may sign in or make a copy.
                 nvme_power_check "$@"
                 installed_full_run "$@"
             fi
             # Stopped before phase 70's cutover: the steps of a new Pi finish it,
-            # as running the one-liner again always did.
+            # as running the one-liner again always did. A full run here, as on a
+            # new Pi, first checks that no installer runs: one still running (that
+            # first install, most likely) works from ~/projects/RenAndStimPi, which
+            # this run would sign in for, fetch into and check out, after the NVMe
+            # check. (--only was checked above.)
+            _has_only "$@" || installer_busy_check
             info "An unfinished MoreBees install was found; finishing it."
             if [[ -n "$INSTALL_DIR" && "$INSTALL_DIR" != "$HOME/projects/RenAndStimPi" ]]; then
                 warn "The unfinished install used $INSTALL_DIR; this run installs into ~/projects/RenAndStimPi."
             fi
+        else
+            # A new Pi, for --only and for a full run alike: a full run would
+            # sign in, then fetch into ~/projects/RenAndStimPi and check it out
+            # while a running installer works from it.
+            installer_busy_check
         fi
     fi
     new_install "$@"
