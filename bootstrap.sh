@@ -192,7 +192,8 @@ APP_ADMIN=""         # GitHub said this run's account can (yes) or cannot (no) a
 NO_ACCESS=0          # GitHub answered 404 for the app repository to this run's account (_no_access_yet)
 APP_READABLE=0       # GitHub said this run's account can read the app repository, though git could not (_no_access_yet)
 BECAME_PROVISIONED=0 # this run's installer made the Pi count as installed: ~/rso/current and the role file (new_install)
-SIGNED_OUT=0
+SIGNED_OUT=0           # sign_out ran to its end (it may not have removed the sign-in): set last, so a
+                       # run stopped during it still names the sign-in it leaves (_on_exit)
 STORED_BESIDE_TOKEN=0  # sign_out found a sign-in stored here beside a token in GH_TOKEN or GITHUB_TOKEN
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
@@ -913,7 +914,6 @@ _env_signout_stored() {
 }
 
 sign_out() {
-    SIGNED_OUT=1
     if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh refuses to log out a token that comes from the environment, and this
         # run stored nothing. A sign-in stored here beside that token is a reused
@@ -927,6 +927,7 @@ sign_out() {
             _env_signout_stored
         fi
         _remove_gh_git_helpers
+        SIGNED_OUT=1
         _env_token_note
         return 0
     fi
@@ -948,6 +949,7 @@ sign_out() {
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     fi
     _remove_gh_git_helpers
+    SIGNED_OUT=1
     if _stored_signin; then
         warn "the GitHub sign-in could not be removed from this computer."
         _logout_advice "Remove it with:"
@@ -3581,7 +3583,7 @@ _bootstrap_changes_note() {
     esac
     [[ -z "$tools" ]] || done+=("installed $tools")
     # Whether a sign-out removed the sign-in: gh's configuration says, with no
-    # network (_stored_signin); SIGNED_OUT only says one was tried. With a token
+    # network (_stored_signin); SIGNED_OUT only says one ran to its end. With a token
     # in GH_TOKEN or GITHUB_TOKEN, a sign-out removes only a sign-in stored
     # beside it (STORED_BESIDE_TOKEN): with none stored, nothing was removed.
     if [[ "$SIGNED_OUT" == 1 ]] && command -v gh >/dev/null 2>&1 && ! _stored_signin \

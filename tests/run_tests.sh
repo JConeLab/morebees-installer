@@ -5105,6 +5105,75 @@ else
     echo "  FAIL - the note before a hand-off, each of its branches"; FAIL=$((FAIL + 1))
 fi
 
+echo "145. a Ctrl+C while the run signs out of GitHub: the sign-in it leaves is named, and a run again signs it out; --inventory signs it out on its way out"
+# sign_out sets SIGNED_OUT last, so a run stopped inside it still says what it
+# leaves (_on_exit). The interruption lands in its two calls to GitHub: the
+# question whether the account can add deploy keys (a gh that does not revoke
+# on logout, as Debian's 2.23.0), and a revoking gh's logout. The gh stand-in
+# sends SIGINT to the outermost bootstrap and, interrupted with it, gives no
+# answer; it does so once, and later calls get the stub's answers.
+interrupt_gh() {  # interrupt_gh <case pattern for gh's arguments>
+    mv "$CUR_SB/bin/gh" "$CUR_SB/bin/gh.stub"
+    cat > "$CUR_SB/bin/gh" <<GHEOF
+#!/usr/bin/env bash
+case " \$* " in *" --help "*) exec "\$(dirname "\$0")/gh.stub" "\$@" ;; esac
+case "\$*" in
+    $1)
+        [ ! -e "\$STUB_DIR/gh_interrupted" ] || exec "\$(dirname "\$0")/gh.stub" "\$@"
+        : > "\$STUB_DIR/gh_interrupted"
+        echo "gh \$* (interrupted)" >> "\$STUB_DIR/events.log"
+        pid="\$PPID" top=""
+        # The top of the unbroken chain of bootstrap processes (its subshells
+        # have the same arguments), not a shell above it that names the script.
+        while [ -n "\$pid" ] && [ "\$pid" != 1 ]; do
+            if /bin/ps -o args= -p "\$pid" 2>/dev/null | grep -q "bootstrap.sh"; then top="\$pid"
+            elif [ -n "\$top" ]; then break; fi
+            pid="\$(/bin/ps -o ppid= -p "\$pid" 2>/dev/null | tr -d ' ')"
+        done
+        [ -z "\$top" ] || kill -INT "\$top"
+        exit 130 ;;
+esac
+exec "\$(dirname "\$0")/gh.stub" "\$@"
+GHEOF
+    chmod +x "$CUR_SB/bin/gh"
+}
+fresh_sandbox
+interrupt_gh '"api repos/JConeLab/RenAndStimPi --jq .permissions.admin"'
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "a Ctrl+C while the sign-out asks GitHub about the account (a gh that does not revoke): the sign-in it leaves is named" \
+    eval 'rc_is 130 && event "--jq .permissions.admin (interrupted)" && out_has "Interrupted. Run the same command again to carry on." && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com" && out_hasnt "signed your GitHub account out" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && no_event "installer ran"'
+mv "$CUR_SB/bin/gh.stub" "$CUR_SB/bin/gh"
+: > "$CUR_SB/events.log"
+run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
+check "... a run again reuses that sign-in and signs it out once the deploy key works" \
+    eval 'rc_is 0 && no_event "gh auth login" && event "gh auth logout --hostname github.com" && out_has "signed your GitHub account out of this computer" && test ! -f "$CUR_SB/gh_session" && event "installer ran"'
+done_sb
+fresh_sandbox
+interrupt_gh '"auth logout --hostname github.com"'
+run_bootstrap STUB_MAKE_LAYOUT=1 STUB_GH_REVOKES=1 -- --standalone
+check "a Ctrl+C during a revoking gh's logout: the sign-in it leaves is named, with the command that removes it" \
+    eval 'rc_is 130 && event "gh auth logout --hostname github.com (interrupted)" && out_has "this run ended early; your GitHub session is still signed in on this box." && out_has "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com" && out_has "(this gh also revokes its token on GitHub)" && out_hasnt "signed your GitHub account out" && test -f "$CUR_SB/gh_session" && no_event "--no-revoke" && no_event "installer ran"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+interrupt_gh '"auth logout --hostname github.com"'
+run_bootstrap GH_TOKEN=test-token STUB_MAKE_LAYOUT=1 -- --standalone
+check "with a token from GH_TOKEN, a Ctrl+C while the sign-in stored beside it is signed out: that sign-in is named" \
+    eval 'rc_is 130 && event "gh auth logout --hostname github.com (interrupted)" && out_has "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)." && out_has "Remove it with: env -u GH_TOKEN -u GITHUB_TOKEN gh auth logout --hostname github.com" && out_hasnt "signed out the GitHub session stored on this computer" && test -f "$CUR_SB/gh_session" && no_event "installer ran"'
+done_sb
+installed_sandbox v0.5.1 no
+add_release v0.5.2 full
+rm "$CUR_SB/alias.git"
+sgit -C "$CUR_SB/home/rso/current" remote set-url origin "https://github.com/JConeLab/RenAndStimPi.git"
+sgit config --global --add credential.https://github.com.helper ""
+sgit config --global --add credential.https://github.com.helper "!/usr/bin/gh auth git-credential"
+cp "$CUR_SB/home/.gitconfig" "$CUR_SB/gitconfig_before"
+interrupt_gh '"api repos/JConeLab/RenAndStimPi --jq .permissions.admin"'
+run_bootstrap -- --standalone --inventory
+check "--inventory that had to sign in, stopped while signing out: the way out signs that sign-in out, and ~/.gitconfig is as before" \
+    eval 'rc_is 130 && event "--jq .permissions.admin (interrupted)" && event "gh auth logout --hostname github.com" && out_has "signed your GitHub account out of this computer" && test ! -e "$CUR_SB/gh_session" && cmp -s "$CUR_SB/gitconfig_before" "$CUR_SB/home/.gitconfig"'
+done_sb
+
 echo
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]
