@@ -137,13 +137,14 @@ when the Pi's own deploy key cannot fetch the release it needs.
   window, task or hardware setup is running and that the camera recorder has no
   session open; otherwise it stops and says what is running.
 - Before any `--only` run, of any phase and on any Pi, before a full run on a
-  new Pi or one whose install stopped part way, and before a full run on a Pi
-  with an unfinished reinstall (below), the bootstrap checks that no installer
-  runs: the installer's lock (`/run/lock/morebees-install.lock`, read
-  without creating it) and any process that runs `install_standalone.sh` (a
-  window, an editor or a pager that only names it does not count). Releases
-  from before v0.5.1 have no lock of their own, so a second installer would run
-  beside the first. When one runs, it stops with nothing changed and names it.
+  new Pi or one whose install stopped part way, and before a full run or an
+  `--inventory` through the target release on a Pi with an unfinished reinstall
+  (below), the bootstrap checks that no installer runs: the installer's lock
+  (`/run/lock/morebees-install.lock`, read without creating it) and any process
+  that runs `install_standalone.sh` (a window, an editor or a pager that only
+  names it does not count). Releases from before v0.5.1 have no lock of their
+  own, so a second installer would run beside the first. When one runs, it stops
+  with nothing changed and names it.
 - **A reinstall that has not finished.** A reinstall (from v0.5.2, planned)
   records its steps in `/var/lib/morebees/reinstall-run.json` and, for most of
   its run, turns the launchers into maintenance stubs; a power cut or a killed
@@ -172,6 +173,39 @@ when the Pi's own deploy key cannot fetch the release it needs.
   journal's, and for the one a full run picks, it also says when a full run
   would stop instead, with nothing changed. While an installer runs, it lists
   that installer and says that a full run stops until it ends.
+- **`--inventory`** shows what a reinstall would do and changes nothing: it
+  installs no package, and leaves GitHub as it found it. A sign-in it needed is
+  signed out at the end, one that was already there stays, and gh's git settings
+  go back as they were: the file byte for byte when only gh's lines changed in
+  it, and otherwise (a symlinked file, which is not copied; one another program
+  changed meanwhile; an empty `[credential "https://github.com"]` section; a
+  last line without a newline) gh's two keys get their values back, where a line
+  can move within the file, an empty section goes and the last line ends with a
+  newline. It does not sign in over a sign-in stored on the computer that GitHub
+  refused or could not be reached with: it stops with exit 3 and says to run it
+  again later, or to remove that sign-in first, with the command (`--no-revoke`
+  where gh revokes, so that no deploy key it added goes); when `~/rso/current`
+  updates over HTTPS with that sign-in, it says that the sign-in stays. When a
+  sign-in that was already there cannot read the app repository, the refusal is
+  followed by the command that removes it. It goes on its own (or with
+  `--verbose`), as the installer requires, and `--help` wins over it, whatever
+  else is given: the bootstrap leaves `--inventory` out, and the installed
+  release's installer prints its help. With any other option, or with
+  `--add-nvme-power-settings` (it skips the NVMe check), the run stops with exit
+  3; `--no-nvme-power-settings` is accepted and changes nothing. The installer
+  that answers is the one a full run would use, run as you, never as root: the
+  installed release's, when a full run would reinstall that release
+  (`~/rso/current` at a tag, no other `RSO_GIT_REF`, no unfinished reinstall of
+  another release) and its installer has `--inventory` (the first is planned for
+  v0.5.2); otherwise the target release's, chosen as for a full run (below),
+  from the temporary copy a full run would make. That copy may need the deploy
+  key or a sign-in to fetch; where a sign-in needs git or the GitHub CLI (`gh`)
+  and one is not installed, the run stops instead and says how to install it. An
+  `RSO_GIT_REF` older than the installed release is not refused there: its
+  inventory says what a full run would need. On a Pi with an unfinished
+  reinstall, that route stops while an installer runs. When the answer ends with
+  0, the run ends with "Done; nothing was installed."; when that installer has
+  no `--inventory` either, the run stops with nothing changed.
 - **A full run** (no `--only`) reinstalls. The bootstrap picks the release:
   `RSO_GIT_REF` when set (a release tag, not a branch or a commit, and never older
   than the installed release unless you add `--allow-older-release`); otherwise
@@ -182,9 +216,12 @@ when the Pi's own deploy key cannot fetch the release it needs.
   to do with the data on the Pi: keep it or delete it. Apart from the NVMe
   question below, which comes first, the bootstrap asks nothing itself and
   passes your options on as given (`--reinstall`,
-  `--confirm-delete=...`, `--non-interactive`, `--inventory`, `--skip-phase`,
+  `--confirm-delete=...`, `--non-interactive`, `--skip-phase`,
   `--verbose`, `--allow-older-release`), except that `--skip-phase=<k>` is
-  passed on as `--skip-phase <k>`. The temporary copy is removed when the
+  passed on as `--skip-phase <k>`. Just before it hands over, it says what it
+  changed on the Pi itself (a sign-in, the deploy key's steps), since the
+  installer's own messages, such as "The installer changed nothing", cover only
+  the installer. The temporary copy is removed when the
   run ends; when the installer, which runs as root, left files there that you
   cannot remove, the bootstrap removes the copy with sudo.
 - Releases whose installer cannot keep or delete data (the first that can is
@@ -198,6 +235,19 @@ when the Pi's own deploy key cannot fetch the release it needs.
 - On a Raspberry Pi 5 that starts from an NVMe drive, the
   [NVMe power check](#a-raspberry-pi-5-that-starts-from-an-nvme-drive) runs
   before an `--only` run or a reinstall hands off.
+- On a Pi with no finished install (a new Pi, or one whose install stopped part
+  way), `--reinstall delete` (and a `--reinstall` with no value, or a value
+  other than keep or delete), `--confirm-delete` and `--inventory` (with
+  `--help` too) have nothing to act on: the bootstrap refuses them with exit 3
+  before it signs in, downloads MoreBees or sets up a deploy key, names each one
+  given (for a `--reinstall` with no value it takes, it also says that it takes
+  keep or delete), and says to run the one-line command without them.
+  `--reinstall keep` is passed on there: an installer that can reinstall (the
+  first is planned for v0.5.2) ignores it, and an older one stops with "Unknown
+  option" after the bootstrap's own steps. Before it hands over to a new Pi's
+  installer, the bootstrap says what it changed itself (tools it installed, a
+  sign-in, the setup copy, the deploy key's steps), and that what the installer
+  reports covers only the installer.
 
 ## A Raspberry Pi 5 that starts from an NVMe drive
 
@@ -302,8 +352,8 @@ and, for `--only` runs of phases 20, 70, 75 and 90, after the check that
 MoreBees is not in use, which it repeats for any run before it changes the line
 or advises a restart. On a reinstall it runs before the release is chosen, so a
 run that is later refused for its release can still stop first for a restart,
-and its question can come before the reinstall's. `--help` and `--dry-run` skip
-it.
+and its question can come before the reinstall's. `--help`, `--dry-run` and
+`--inventory` skip it.
 
 **To undo** the settings, copy the undo command from the bootstrap's output or
 its log (the line `undo command:`), run it, then restart (`sudo reboot`). It
@@ -356,8 +406,11 @@ the install line with `--skip-taskpi --skip-ml --dev-mode`; the full lab: with
 
 Standalone-Pi flags: `--only <phases>`, `--skip-phase <phase>`, `--dry-run`,
 `--verbose`, `--non-interactive`, and on releases that can reinstall,
-`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory`,
-`--allow-older-release`. For example, to re-run only the DAQ HAT library phase:
+`--reinstall keep|delete`, `--confirm-delete=<name>`, `--inventory` (on its own;
+see [A Raspberry Pi that already has MoreBees](#a-raspberry-pi-that-already-has-morebees)),
+`--allow-older-release`. For the Terminal PC role the bootstrap refuses
+`--reinstall`, `--confirm-delete` and `--inventory`, which only the standalone
+installer takes, before it signs in. For example, to re-run only the DAQ HAT library phase:
 the install line with `--standalone --only 20`. Phases go by number; names (`daqhats`,
 `camera`) work with installers from v0.5.0-rc.1 on.
 
@@ -380,12 +433,12 @@ stops before the installer runs, and says what it means:
 
 | Status | Meaning |
 |---|---|
-| 0 | MoreBees is installed. |
+| 0 | MoreBees is installed; or, for `--help`, `--dry-run` and `--inventory`, the answer was printed and nothing was installed. |
 | 2 | Installed with problems; the installer's log names them. |
 | 3 | Stopped before installing, as the message above says: the installer changed nothing. What the bootstrap had already done on a new computer (gh, the download in `~/projects/RenAndStimPi`, the deploy key) stays, and the next run reuses it. |
 | 4 | The reinstall did not finish, and the previous installation was put back. |
 | 5 | The bootstrap added the NVMe power settings to the boot line and stopped before installing, or found that restart still to come. Restart the Pi, then run the same command again. No other stop ends with 5: an installer that stops with 5 makes the bootstrap exit 1, with a failure report, and so does any other 5. |
-| 129, 130, 143 | Interrupted. Run the same command again: it finishes or undoes what was started. On a Pi whose installer had already made it count as installed (`~/rso/current` and the role file `/etc/rso/role`, which phase 70 writes near its end), the bootstrap prints the install line with `--only 75,80,90` instead, which runs the install's last steps and keeps the setup copy in `~/projects/RenAndStimPi`. When that installer also left a reinstall's journal, it prints the plain advice instead: the same command again finishes or undoes that reinstall, and `--only` is refused while the journal is there. |
+| 129, 130, 143 | Interrupted. Run the same command again: it finishes or undoes what was started. On a Pi whose installer had already made it count as installed (`~/rso/current` and the role file `/etc/rso/role`, which phase 70 writes near its end), the bootstrap prints the install line with `--only 75,80,90` instead (and, when the command had `--reinstall`, says to leave it out: an installer that can reinstall refuses it with `--only`), which runs the install's last steps and keeps the setup copy in `~/projects/RenAndStimPi`. When that installer also left a reinstall's journal, it prints the plain advice instead: the same command again finishes or undoes that reinstall, and `--only` is refused while the journal is there. |
 | 1 or another | Something failed; a failure report to copy and paste is printed. |
 
 The closing line "Future updates arrive inside the app" appears only when it is
@@ -462,7 +515,8 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   bootstrap never asks gh's git question, so the token does not get the
   `workflow` scope.
 - **Signing out, revoking, and the deploy key.** Signing out removes the token
-  from the computer (and gh's credential-helper lines from `~/.gitconfig`).
+  from the computer (and gh's credential-helper lines from `~/.gitconfig`; with
+  `--inventory`, those lines go back as they were instead).
   GitHub CLI 2.106.0 and later also revoke the token on GitHub when they sign
   out; older versions (Raspberry Pi OS Bookworm ships 2.23.0) leave it valid until
   you revoke it, or until GitHub revokes it after a year without use. To revoke
@@ -502,6 +556,11 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   `GH_TOKEN`, a sign-in already stored on the computer follows the same rule as
   a reused one: it is signed out without revoking it, or it stays, and the
   bootstrap prints how to sign it out later.
+- `--inventory` follows its own rule: it leaves GitHub as it found it. The
+  sign-in it made, only to download the release whose installer answers, is
+  signed out at its end, even when the release in `~/rso/current` fetches over
+  HTTPS; a sign-in that was already there stays (see `--inventory` in
+  [A Raspberry Pi that already has MoreBees](#a-raspberry-pi-that-already-has-morebees)).
 
 ## Security notes
 
@@ -685,11 +744,12 @@ can name `--verify-first`, which a release older than MoreBees v0.5.1 refuses.
   Pi 5 on NVMe any run that would change the boot line or advise a restart,
   found a MoreBees window, a task, the hardware setup, or a camera session. Let
   it finish or close it, then run the command again.
-- **"A MoreBees installer is running on this Pi"**: an `--only` run, or a full
-  run on a new Pi, on one whose install stopped part way or on one with an
-  unfinished reinstall, found the installer's lock held or a process that runs
-  `install_standalone.sh`. Wait for it to end, then run the
-  command again.
+- **"A MoreBees installer is running on this Pi"**: an `--only` run, a full run
+  on a new Pi, on one whose install stopped part way or on one with an
+  unfinished reinstall, or an `--inventory` through the target release on one
+  with an unfinished reinstall, found the installer's lock held or a process
+  that runs `install_standalone.sh`. Wait for it to end, then run the command
+  again.
 - **"A reinstall has not finished on this Pi"** or **"MoreBees stays blocked"**:
   a reinstall was stopped part way (a power cut, or a run stopped early), or is
   still running. Until it is finished or undone, the bootstrap runs no `--only`,
