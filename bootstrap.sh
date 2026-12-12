@@ -192,10 +192,13 @@ APP_ADMIN=""         # GitHub said this run's account can (yes) or cannot (no) a
 NO_ACCESS=0          # GitHub answered 404 for the app repository to this run's account (_no_access_yet)
 APP_READABLE=0       # GitHub said this run's account can read the app repository, though git could not (_no_access_yet)
 BECAME_PROVISIONED=0 # this run's installer made the Pi count as installed: ~/rso/current and the role file (new_install)
-SIGNED_OUT=0
+SIGNED_OUT=0           # sign_out ran to its end (it may not have removed the sign-in): set once its
+                       # sign-out and gh's helper lines are done, so a run stopped before then still
+                       # names the sign-in it leaves (_on_exit)
 STORED_BESIDE_TOKEN=0  # sign_out found a sign-in stored here beside a token in GH_TOKEN or GITHUB_TOKEN
 AUTH_FINISHED=0
 IN_INSTALLER=0       # the installer is the foreground command
+EXITING=0            # _on_exit has started: Ctrl+C, HUP and TERM are ignored from then on
 APP_DIR=""           # the checkout this run cloned or synced (new installs only)
 CUR_NEW=0            # ~/rso/current holds a release folder this run's installer made, or moved it to (new_install)
 POINT_LINE_SHOWN=0   # _point_at_key_line has printed its command in this run
@@ -913,7 +916,6 @@ _env_signout_stored() {
 }
 
 sign_out() {
-    SIGNED_OUT=1
     if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         # gh refuses to log out a token that comes from the environment, and this
         # run stored nothing. A sign-in stored here beside that token is a reused
@@ -927,6 +929,7 @@ sign_out() {
             _env_signout_stored
         fi
         _remove_gh_git_helpers
+        SIGNED_OUT=1
         _env_token_note
         return 0
     fi
@@ -938,7 +941,9 @@ sign_out() {
     # A gh that does not revoke leaves the token valid, and the run then warns
     # about revoking it, which matters only to an account that can add deploy
     # keys: ask GitHub, while the sign-in is still here, whether this one can.
-    if [[ "$revokes" == 0 && -z "$APP_ADMIN" ]]; then _learn_app_admin; fi
+    # Not on the way out (an --inventory run's, _on_exit), where Ctrl+C no longer
+    # stops a call GitHub does not answer, and the answer only shapes that warning.
+    if [[ "$revokes" == 0 && -z "$APP_ADMIN" && "$EXITING" == 0 ]]; then _learn_app_admin; fi
     if [[ "$keep" == 1 ]]; then
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     elif ! gh auth logout --hostname github.com </dev/null >/dev/null 2>&1 && [[ "$revokes" == 1 ]]; then
@@ -948,6 +953,7 @@ sign_out() {
         gh auth logout --hostname github.com --no-revoke </dev/null >/dev/null 2>&1 || true
     fi
     _remove_gh_git_helpers
+    SIGNED_OUT=1
     if _stored_signin; then
         warn "the GitHub sign-in could not be removed from this computer."
         _logout_advice "Remove it with:"
@@ -3581,7 +3587,7 @@ _bootstrap_changes_note() {
     esac
     [[ -z "$tools" ]] || done+=("installed $tools")
     # Whether a sign-out removed the sign-in: gh's configuration says, with no
-    # network (_stored_signin); SIGNED_OUT only says one was tried. With a token
+    # network (_stored_signin); SIGNED_OUT only says one ran to its end. With a token
     # in GH_TOKEN or GITHUB_TOKEN, a sign-out removes only a sign-in stored
     # beside it (STORED_BESIDE_TOKEN): with none stored, nothing was removed.
     if [[ "$SIGNED_OUT" == 1 ]] && command -v gh >/dev/null 2>&1 && ! _stored_signin \
@@ -3909,6 +3915,7 @@ _on_exit() {
     local rc=$?
     set +e
     trap '' HUP INT TERM
+    EXITING=1
     _remove_build
     _nvme_remove_staged
     [[ -z "$APP_DIR" ]] || _ensure_ssh_origin
@@ -3929,11 +3936,13 @@ _on_exit() {
             warn "this run ended early; a GitHub session is still stored on this box."
         fi
         _early_end_advice
+        _key_tied_warning
     elif [[ "$rc" -ne 0 && "$SIGNIN_REACHED" == 1 && "$AUTH_FINISHED" == 0 && "$SIGNED_OUT" == 0 ]] \
             && [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 && _stored_signin; then
         warn "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)."
         _early_end_advice
+        _key_tied_warning
     fi
     # 5 means the NVMe restart and nothing else: any other 5, such as a failing
     # command's status under set -e, ends the run with 1 instead.
