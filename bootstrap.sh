@@ -3941,8 +3941,10 @@ _on_exit() {
             && [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] \
             && command -v gh >/dev/null 2>&1 && _stored_signin; then
         warn "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)."
+        # No key warning here: the advice is for the stored sign-in, which this run
+        # did not use; the token's own note says when the token added the key
+        # (_env_token_note).
         _early_end_advice
-        _key_tied_warning
     fi
     # 5 means the NVMe restart and nothing else: any other 5, such as a failing
     # command's status under set -e, ends the run with 1 instead.

@@ -5141,7 +5141,7 @@ fresh_sandbox
 interrupt_gh '"api repos/JConeLab/RenAndStimPi --jq .permissions.admin"'
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
 check "a Ctrl+C while the sign-out asks GitHub about the account (a gh that does not revoke): the sign-in it leaves is named" \
-    eval 'rc_is 130 && out_before "the key registrar added the deploy key, and it works" "Interrupted. Run the same command again to carry on." && event "--jq .permissions.admin (interrupted)" && out_has "this run ended early; your GitHub session is still signed in on this box." && grep -q "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com\$" "$CUR_SB/out.txt" && out_hasnt "signed your GitHub account out" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && no_event "installer ran"'
+    eval 'rc_is 130 && out_before "the key registrar added the deploy key, and it works" "Interrupted. Run the same command again to carry on." && event "--jq .permissions.admin (interrupted)" && out_has "this run ended early; your GitHub session is still signed in on this box." && grep -q "A run again reuses this sign-in; if you stop here, remove it with: gh auth logout --hostname github.com\$" "$CUR_SB/out.txt" && out_hasnt "signed your GitHub account out" && out_hasnt "added this computer'"'"'s deploy key" && test -f "$CUR_SB/gh_session" && no_event "gh auth logout" && no_event "installer ran"'
 mv "$CUR_SB/bin/gh.stub" "$CUR_SB/bin/gh"
 : > "$CUR_SB/events.log"
 run_bootstrap STUB_MAKE_LAYOUT=1 -- --standalone
@@ -5190,6 +5190,13 @@ touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
 run_bootstrap GH_TOKEN=test-token STUB_MAKE_LAYOUT=1 -- --standalone
 check "with a token from GH_TOKEN and a sign-in stored beside it: signed out once, and the token's note said once" \
     eval 'rc_is 0 && test "$(grep -c "^gh auth logout" "$CUR_SB/events.log")" = 1 && test "$(grep -cF "the GitHub token came from GH_TOKEN or GITHUB_TOKEN; this run did not store it on this computer." "$CUR_SB/out.txt")" = 1 && test ! -f "$CUR_SB/gh_session"'
+done_sb
+fresh_sandbox
+touch "$CUR_SB/gh_session"; ln -s "$CUR_SB/remote.git" "$CUR_SB/https.git"
+interrupt_gh '"auth logout --hostname github.com"'
+run_bootstrap GH_TOKEN=test-token STUB_REGISTRAR=none STUB_KEY_VERIFY_FAILS=1 -- --standalone
+check "a token that added the key, and a Ctrl+C while the sign-in stored beside it is signed out: the token's key warning is said once, before the stop" \
+    eval 'rc_is 130 && event "gh auth logout --hostname github.com (interrupted)" && test "$(grep -cF "That token added this computer'"'"'s deploy key" "$CUR_SB/out.txt")" = 1 && out_before "That token added this computer'"'"'s deploy key" "this run ended early; a GitHub session is still stored on this box (this run used the token, not that session)."'
 done_sb
 
 echo
